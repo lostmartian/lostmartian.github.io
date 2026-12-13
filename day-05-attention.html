@@ -3,9 +3,9 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Day 1 · Attention Is All You Need</title>
-<link rel="stylesheet" href="assets/style.css?v=8">
-<script src="assets/theme.js?v=8"></script>
+<title>Day 5 · Attention Is All You Need</title>
+<link rel="stylesheet" href="assets/style.css?v=10">
+<script src="assets/theme.js?v=10"></script>
 <link rel="stylesheet" href="assets/katex/katex.min.css">
 <script src="assets/katex/katex.min.js"></script>
 <script src="assets/katex/auto-render.min.js"></script>
@@ -39,13 +39,14 @@
   <a class="brand" href="index.html">Inference School</a>
   <span class="spacer"></span>
   <a href="plan-week-01.html">Week 1 plan</a>
-  <a href="day-01-attention.html"><b>Day 1a</b></a>
-  <a href="day-01-kv-cache.html">Day 1b →</a>
+  <a href="glossary.html">Glossary</a>
+  <a href="day-05-attention.html"><b>Day 5</b></a>
+  <a href="day-06-kv-cache.html">Day 6 →</a>
 </nav>
 
 <div class="wrap">
   <header class="hero">
-    <span class="tag">Day 1 · Part A · Sunday 13 Dec · Morning (~2.5 h)</span>
+    <span class="tag">Day 5 · Thursday 17 Dec · ~4 hours</span>
     <span class="emoji-float"></span>
     <h1>Attention Is All You Need</h1>
     <p>The 2017 paper by Vaswani et al. that gave us the Transformer, the engine inside GPT, Claude, Llama and almost every modern AI. We'll rebuild it from zero, slowly.</p>
@@ -268,7 +269,7 @@
 
   <div class="callout infer">
     <span class="label">Inference link</span>
-    Two things to remember for later. (1) When a Transformer <em>generates</em> text, it goes back to one token at a time, so the RNN's "waiting line" returns at inference time. That's Part B tonight. (2) An RNN's memory is a fixed size no matter how long the text is, while a Transformer has to keep information about every past token (the KV cache), which keeps growing. Some newer model designs bring back RNN-style fixed memory for exactly this reason.
+    Two things to remember for later. (1) When a Transformer <em>generates</em> text, it goes back to one token at a time, so the RNN's "waiting line" returns at inference time. That's Day 6 (tomorrow). (2) An RNN's memory is a fixed size no matter how long the text is, while a Transformer has to keep information about every past token (the KV cache), which keeps growing. Some newer model designs bring back RNN-style fixed memory for exactly this reason.
   </div>
 
   <!-- ============================================================ -->
@@ -529,7 +530,7 @@
   </ol>
   <div class="callout why">
     <span class="label">Your turn</span>
-    Do the same for <strong>"the"</strong> (query [1, 0]) on paper. You should get weights ≈ [0.40, 0.20, 0.40] and output ≈ [1.60, 1.60]. Tonight's exercise checks this too.
+    Do the same for <strong>"the"</strong> (query [1, 0]) on paper. You should get weights ≈ [0.40, 0.20, 0.40] and output ≈ [1.60, 1.60]. Day 6's exercise checks this too.
   </div>
 
   <!-- ============================================================ -->
@@ -590,7 +591,7 @@
   </div>
   <div class="callout infer">
     <span class="label">Inference link</span>
-    Heads are why we can split a model across GPUs (<em>tensor parallelism</em>: give GPU 1 heads 1–4 and GPU 2 heads 5–8). Modern tricks like <strong>GQA</strong> (grouped-query attention) let several query heads <em>share</em> one K/V head, which shrinks the KV cache. You'll meet that tonight.
+    Heads are why we can split a model across GPUs (<em>tensor parallelism</em>: give GPU 1 heads 1–4 and GPU 2 heads 5–8). Modern tricks like <strong>GQA</strong> (grouped-query attention) let several query heads <em>share</em> one K/V head, which shrinks the KV cache. You'll meet that tomorrow.
   </div>
 
   <!-- ============================================================ -->
@@ -610,7 +611,7 @@
   </div>
   <div class="callout infer">
     <span class="label">Inference link: very important</span>
-    Because of this mask, a word's K and V <strong>never change</strong> when later words arrive. That single fact is what makes the <strong>KV cache</strong> possible, tonight's topic. Keep it in mind!
+    Because of this mask, a word's K and V <strong>never change</strong> when later words arrive. That single fact is what makes the <strong>KV cache</strong> possible, tomorrow's topic. Keep it in mind!
   </div>
 
   <!-- ============================================================ -->
@@ -623,7 +624,7 @@
   </table>
   <div class="callout idea">
     <span class="label">Plot twist</span>
-    GPT, Claude and Llama throw away the encoder and cross-attention entirely! They're <strong>decoder-only</strong>: just a stack of masked self-attention + feed-forward blocks. The prompt and the answer are one long sequence. That's what we'll focus on from tonight.
+    GPT, Claude and Llama throw away the encoder and cross-attention entirely! They're <strong>decoder-only</strong>: just a stack of masked self-attention + feed-forward blocks. The prompt and the answer are one long sequence. That's what we'll focus on from tomorrow.
   </div>
 
   <!-- ============================================================ -->
@@ -670,7 +671,7 @@
   <p>The paper shares weights between the input embedding, the output embedding and this final linear layer ("weight tying"). It's the same word↔vector dictionary used in both directions, which saves a lot of parameters.</p>
   <div class="callout infer">
     <span class="label">Inference link</span>
-    Step 3, "run again for the next word", is <strong>the</strong> central fact of LLM inference. Generating 500 words means running the model 500 times, one after another. Making that loop fast is literally the job you're training for. That's Part B tonight.
+    Step 3, "run again for the next word", is <strong>the</strong> central fact of LLM inference. Generating 500 words means running the model 500 times, one after another. Making that loop fast is literally the job you're training for. That's Day 6 (tomorrow).
   </div>
 
   <!-- ============================================================ -->
@@ -717,7 +718,7 @@
 
   <!-- ============================================================ -->
   <h2 id="s18"><span class="num">18</span> Code preview: attention in NumPy</h2>
-  <p>Here's everything above in about 15 lines. <strong>Don't type it yet.</strong> Tomorrow (Day 2) you'll write it yourself after learning shapes properly. For now, just read it and match each line to a step above.</p>
+  <p>Here's everything above in about 15 lines. <strong>Don't type it yet.</strong> On Saturday (Day 7) you'll write it yourself, using the NumPy skills from Day 2. For now, just read it and match each line to a step above.</p>
 <pre><code><span class="kw">import</span> numpy <span class="kw">as</span> np
 
 <span class="kw">def</span> softmax(x):
@@ -741,7 +742,7 @@ V = np.array([[<span class="n">1</span>,<span class="n">0</span>],[<span class="
 
   <div class="callout interview">
     <span class="label">Interview tip</span>
-    "Implement attention" is a very common interview question. Interviewers check: (1) correct shapes, (2) the √d<sub>k</sub> scale, (3) a numerically stable softmax (subtracting the max), (4) the causal mask done right. You'll nail all four by Monday night.
+    "Implement attention" is a very common interview question. Interviewers check: (1) correct shapes, (2) the √d<sub>k</sub> scale, (3) a numerically stable softmax (subtracting the max), (4) the causal mask done right. You'll practise all four on Saturday.
   </div>
 
   <!-- ============================================================ -->
@@ -762,7 +763,7 @@ V = np.array([[<span class="n">1</span>,<span class="n">0</span>],[<span class="
     <details><summary>Name 3 ways modern LLMs differ from the 2017 Transformer.</summary><div class="ans">Any three of: decoder-only, RoPE positions, pre-norm with RMSNorm, SwiGLU activation, grouped-query attention, and far bigger scale.</div></details>
   </div>
 
-  <h3>Before moving to Part B, can you…</h3>
+  <h3>Before moving to Day 6, can you…</h3>
   <ul class="checklist">
     <li><label><input type="checkbox" data-key="d1a-0"><span>Explain what an RNN is, and its three problems (slow, forgetful, bottleneck)?</span></label></li>
     <li><label><input type="checkbox" data-key="d1a-1"><span>Draw the Transformer diagram from memory (both towers, every box)?</span></label></li>
@@ -773,13 +774,13 @@ V = np.array([[<span class="n">1</span>,<span class="n">0</span>],[<span class="
   </ul>
 
   <div class="nextbox">
-    <h3>Next: Part B, How an LLM actually generates text</h3>
-    <p>You now know what the model computes. Tonight we look at how it's <em>used</em>: the token-by-token loop, why the first token is slow and the rest are fast-ish, and the trick (the KV cache) that every inference engine on Earth relies on.</p>
-    <p><a class="btn" href="day-01-kv-cache.html" style="text-decoration:none;display:inline-block">Go to Part B →</a></p>
+    <h3>Next (Day 6): How an LLM actually generates text</h3>
+    <p>You now know what the model computes. Tomorrow we look at how it's <em>used</em>: the token-by-token loop, why the first token is slow and the rest are fast-ish, and the trick (the KV cache) that every inference engine on Earth relies on.</p>
+    <p><a class="btn" href="day-06-kv-cache.html" style="text-decoration:none;display:inline-block">Go to Day 6 →</a></p>
   </div>
 </div>
 
-<script src="assets/common.js?v=8"></script>
+<script src="assets/common.js?v=10"></script>
 <script>
 // ---------- positional encoding heatmap ----------
 (function () {

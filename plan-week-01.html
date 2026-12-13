@@ -4,8 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Week 1 Plan · Foundations</title>
-<link rel="stylesheet" href="assets/style.css?v=8">
-<script src="assets/theme.js?v=8"></script>
+<link rel="stylesheet" href="assets/style.css?v=10">
+<script src="assets/theme.js?v=10"></script>
 <style>
   .chain { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; justify-content: center; margin: 20px 0; }
   .chain span { font-family: inherit; font-weight: 600; padding: 8px 14px; border-radius: 14px; background: var(--paper); border: 2px solid var(--line); font-size: 15px; }
@@ -28,145 +28,142 @@
 <nav class="topnav">
   <a class="brand" href="index.html">Inference School</a>
   <span class="spacer"></span>
-  <a href="plan-week-01.html">Week 1 plan</a>
-  <a href="day-01-attention.html">Day 1</a>
+  <a href="plan-week-01.html"><b>Week 1 plan</b></a>
+  <a href="glossary.html">Glossary</a>
+  <a href="day-01-neural-networks.html">Day 1</a>
 </nav>
 
 <div class="wrap">
-  <header class="hero green">
-    <span class="tag">Week 1 of ~12 · Sun 13 → Sat 19 Dec 2026 · ~4–5 h/day</span>
-    <span class="emoji-float"></span>
-    <h1>Week 1: Foundations</h1>
-    <p>By Saturday you'll have built a small GPT that runs in NumPy, given it a KV cache, and be able to explain exactly why LLM inference is slow.</p>
+  <header class="hero">
+    <span class="tag">Week 1 of ~13 · Sun 13 → Sat 19 Dec 2026 · ~4 hours a day</span>
+    <h1>Week 1: Foundations, from zero</h1>
+    <p>This week starts from "what is a neural network?" and ends with how an LLM generates text and why the KV cache exists. Every day builds only on what came before it, and every new word is defined the first time it appears.</p>
   </header>
 
   <h2>The chain of ideas</h2>
-  <p>Each day needs the day before it. Don't skip ahead!</p>
+  <p>Each day needs the day before it, so go in order.</p>
   <div class="chain">
-    <span>Attention</span><i>→</i>
+    <span>Neural networks</span><i>→</i>
+    <span>Matrices &amp; NumPy</span><i>→</i>
+    <span>Words as numbers</span><i>→</i>
+    <span>Sequences &amp; RNNs</span><i>→</i>
+    <span>The Transformer</span><i>→</i>
     <span>Generation + KV cache</span><i>→</i>
-    <span>Tensors &amp; shapes</span><i>→</i>
-    <span>Full GPT + sampling</span><i>→</i>
-    <span>Memory &amp; hardware</span><i>→</i>
-    <span>Inference math</span><i>→</i>
-    <span>Batching</span><i>→</i>
-    <span>Build day</span>
+    <span>Review + build</span>
   </div>
 
   <div class="callout why">
     <span class="label">Why this order?</span>
-    Inference engineering boils down to one question: <em>"Where does the time and memory go when a model answers?"</em> To answer it you need to know (1) what the model computes, (2) what the hardware is good and bad at, and (3) how to share the hardware across many users. That's Sun–Tue, then Wed–Thu, then Fri.
+    Inference engineering boils down to one question: <em>"what happens, step by step, when a model answers, and where do the time and memory go?"</em> To follow the Transformer paper you first need to know what a network computes (Day 1), the math language it's written in (Day 2), how text becomes numbers (Day 3) and what problem the Transformer solved (Day 4). Then the paper (Day 5) and how it's run (Day 6) make sense.
   </div>
 
-  <h2>How we code (no copy-pasting!)</h2>
-  <p>All your code lives in this folder, under <code>exercises/</code>. Claude can open those files directly, so you just say <em>"check day 1"</em> and it reads your code, runs it and gives feedback. Nothing to paste.</p>
+  <h2>How each day works</h2>
   <ul>
-    <li><strong>This week:</strong> everything runs on your Mac's CPU. You only need NumPy, about 40 MB.</li>
-    <li><strong>Tuesday:</strong> GPT-2 small's real weights are about 500 MB. You have about 6 GB free, so that's fine. We'll download them once and you can delete them afterwards.</li>
-    <li><strong>Later weeks (real GPUs):</strong> Google Colab or Modal. We'll still keep your code and results in this folder so Claude can see them.</li>
+    <li><strong>About 4 hours:</strong> roughly 2 hours of notes in the morning, then 1 more hour of notes plus about 45 minutes of exercise and quiz at night. Each page starts with a "Your 4 hours" box.</li>
+    <li><strong>New words first:</strong> every page opens with the day's new terms in plain words. All terms also live in the <a href="glossary.html">glossary</a>.</li>
+    <li><strong>Optional extras:</strong> videos or articles that match the day are listed at the top of the page. Watch them alongside the notes if you like.</li>
+    <li><strong>Code without copy-pasting:</strong> exercises live in <code>exercises/</code>. Say <em>"check day N"</em> and Claude reads and runs your code. Everything this week runs on your Mac's CPU: plain Python today, then NumPy (about 40 MB) from Monday.</li>
   </ul>
 
   <!-- =========================== DAYS =========================== -->
   <h2>Day by day</h2>
 
   <div class="dayplan today">
-    <h3>Day 1 · Attention + Generation <span class="date">Sunday 13 Dec · TODAY</span></h3>
-    <p class="because">What you already know: neural nets, loss, backprop.</p>
+    <h3>Day 1 · How a neural network works, from zero <span class="date">Sunday 13 Dec · TODAY</span></h3>
+    <p class="because">Nothing. This is the starting point.</p>
     <div class="slots">
-      <div class="slot am"><b>Morning:</b> <a href="day-01-attention.html">Transformer notes</a>: embeddings, Q/K/V, multi-head, positional encoding, encoder/decoder, every equation.</div>
-      <div class="slot pm"><b>Night:</b> <a href="day-01-kv-cache.html">Generation &amp; KV cache notes</a>: the token-by-token loop, prefill vs decode, the KV cache, plus a pen-and-paper exercise.</div>
+      <div class="slot am"><b>Morning:</b> <a href="day-01-neural-networks.html">Notes §1–7</a>: neurons, activation functions, layers as matrix multiplications, the forward pass, parameters and memory, batches.</div>
+      <div class="slot pm"><b>Night:</b> <a href="day-01-neural-networks.html#n8">Notes §8–12</a>: loss, gradient descent, backprop, training vs inference. Then the plain-Python exercise.</div>
     </div>
     <ul class="checklist">
-      <li><label><input type="checkbox" data-key="w1d1-a"><span>I can draw the Transformer from memory and label every box</span></label></li>
-      <li><label><input type="checkbox" data-key="w1d1-b"><span>I can explain Q, K, V with an analogy, and why we divide by √d<sub>k</sub></span></label></li>
-      <li><label><input type="checkbox" data-key="w1d1-c"><span>I can explain why the KV cache exists and what prefill and decode mean</span></label></li>
-      <li><label><input type="checkbox" data-key="w1d1-d"><span>Finished <code>exercises/day01</code> and asked Claude to check it</span></label></li>
+      <li><label><input type="checkbox" data-key="w1v2-d1a"><span>I can compute a neuron and a small layer by hand</span></label></li>
+      <li><label><input type="checkbox" data-key="w1v2-d1b"><span>I can explain training vs inference, and estimate weight memory for any model</span></label></li>
+      <li><label><input type="checkbox" data-key="w1v2-d1c"><span>Finished <code>exercises/day01</code> and asked Claude to check it</span></label></li>
     </ul>
   </div>
 
   <div class="dayplan">
-    <h3>Day 2 · Tensors, shapes &amp; attention in NumPy <span class="date">Monday 14 Dec</span></h3>
-    <p class="because">Day 1's attention formula. Today you turn it into real code.</p>
+    <h3>Day 2 · Vectors, matrices and shapes, with NumPy <span class="date">Monday 14 Dec</span></h3>
+    <p class="because">Day 1's "every layer is a matrix multiplication".</p>
     <div class="slots">
-      <div class="slot am"><b>Morning:</b> Arrays, shapes, matmul (by hand first!), broadcasting, reshape and transpose, softmax done the numerically safe way.</div>
-      <div class="slot pm"><b>Night:</b> Write <code>attention()</code>, then <code>multi_head_attention()</code> with a causal mask, and test it against shapes you predict on paper.</div>
+      <div class="slot am"><b>Morning:</b> Vectors and matrices, matrix multiplication by hand, shapes and the shape rule, transpose, broadcasting, batches as matrices.</div>
+      <div class="slot pm"><b>Night:</b> Install NumPy, then rebuild Day 1's network in a few lines and run a whole batch through it.</div>
     </div>
     <ul class="checklist">
-      <li><label><input type="checkbox" data-key="w1d2-a"><span>I can predict the output shape of any matmul before running it</span></label></li>
-      <li><label><input type="checkbox" data-key="w1d2-b"><span>My multi-head causal attention passes Claude's tests</span></label></li>
+      <li><label><input type="checkbox" data-key="w1v2-d2a"><span>I can predict the output shape of any matrix multiplication before running it</span></label></li>
+      <li><label><input type="checkbox" data-key="w1v2-d2b"><span>My NumPy network matches Day 1's plain-Python answers</span></label></li>
     </ul>
   </div>
 
   <div class="dayplan">
-    <h3>Day 3 · A real GPT, end to end <span class="date">Tuesday 15 Dec</span></h3>
-    <p class="because">Day 2's attention plus Day 1's decoder block, stacked into a real model.</p>
+    <h3>Day 3 · Words as numbers <span class="date">Tuesday 15 Dec</span></h3>
+    <p class="because">Day 1's network needs numbers in. Day 2 gives you the tools to handle them.</p>
     <div class="slots">
-      <div class="slot am"><b>Morning:</b> GPT-2 anatomy: tokenizer, embeddings, LayerNorm, MLP, residuals, the LM head. Sampling: greedy, temperature, top-k, top-p.</div>
-      <div class="slot pm"><b>Night:</b> Load GPT-2 small's weights, run a forward pass in about 100 lines of NumPy, and make it finish your sentences.</div>
+      <div class="slot am"><b>Morning:</b> Tokens and tokenizers, embeddings, softmax, next-word prediction as a classification problem, cross-entropy loss.</div>
+      <div class="slot pm"><b>Night:</b> What an <strong>encoder</strong> and a <strong>decoder</strong> are, with everyday examples. Exercise: tokenize text, look up embeddings and softmax some scores.</div>
     </div>
     <ul class="checklist">
-      <li><label><input type="checkbox" data-key="w1d3-a"><span>My NumPy GPT-2 generates sensible text</span></label></li>
-      <li><label><input type="checkbox" data-key="w1d3-b"><span>I can explain what temperature and top-p do to the probability bars</span></label></li>
+      <li><label><input type="checkbox" data-key="w1v2-d3a"><span>I can explain how a sentence becomes a matrix of numbers</span></label></li>
+      <li><label><input type="checkbox" data-key="w1v2-d3b"><span>I can explain what an encoder and a decoder do, in plain words</span></label></li>
     </ul>
   </div>
 
   <div class="dayplan">
-    <h3>Day 4 · Computer organisation for inference <span class="date">Wednesday 16 Dec</span></h3>
-    <p class="because">Day 3's slow GPT. Now we learn what the computer is actually doing.</p>
+    <h3>Day 4 · Sequences: RNNs and the first attention <span class="date">Wednesday 16 Dec</span></h3>
+    <p class="because">Day 3's tokens and encoder/decoder idea.</p>
     <div class="slots">
-      <div class="slot am"><b>Morning:</b> CPU vs GPU, cores and threads, the memory hierarchy (registers, cache/SRAM, RAM/HBM, disk), bandwidth vs latency, what a "FLOP" is.</div>
-      <div class="slot pm"><b>Night:</b> Time matmuls of growing size on your Mac and plot speed. Find where it stops being "compute-limited".</div>
+      <div class="slot am"><b>Morning:</b> Why order matters, RNNs and the hidden state, the encoder–decoder for translation, vanishing gradients.</div>
+      <div class="slot pm"><b>Night:</b> The bottleneck problem, LSTMs, and how attention was first invented to fix it. Exercise: a tiny RNN in NumPy.</div>
     </div>
     <ul class="checklist">
-      <li><label><input type="checkbox" data-key="w1d4-a"><span>I can explain why a GPU is a "wide, slow-ish factory" and a CPU a "few fast chefs"</span></label></li>
-      <li><label><input type="checkbox" data-key="w1d4-b"><span>I know the rough sizes and speeds of HBM vs SRAM on an H100</span></label></li>
+      <li><label><input type="checkbox" data-key="w1v2-d4a"><span>I can explain RNNs' three problems: slow, forgetful, bottleneck</span></label></li>
     </ul>
   </div>
 
   <div class="dayplan">
-    <h3>Day 5 · Inference math <span class="date">Thursday 17 Dec</span></h3>
-    <p class="because">Day 4's hardware numbers plus Day 1's KV cache, combined into back-of-envelope estimates.</p>
+    <h3>Day 5 · Attention Is All You Need <span class="date">Thursday 17 Dec</span></h3>
+    <p class="because">Day 4's problems. The Transformer fixes all three.</p>
     <div class="slots">
-      <div class="slot am"><b>Morning:</b> FLOPs per token (≈ 2 × params), bytes moved per token, arithmetic intensity, the roofline model, KV-cache size formulas, why decode is memory-bound.</div>
-      <div class="slot pm"><b>Night:</b> A worksheet: for Llama-3-8B and 70B on an H100, estimate tokens/sec, KV-cache GBs at 32k context, and the max batch size.</div>
+      <div class="slot am"><b>Morning:</b> <a href="day-05-attention.html">Notes</a>: the big picture, Q/K/V, the attention formula worked by hand, why √d<sub>k</sub>.</div>
+      <div class="slot pm"><b>Night:</b> Multi-head attention, masking, feed-forward networks, residuals and LayerNorm, and 2017 vs today's LLMs.</div>
     </div>
     <ul class="checklist">
-      <li><label><input type="checkbox" data-key="w1d5-a"><span>I can estimate decode speed for any model + GPU in 2 minutes</span></label></li>
-      <li><label><input type="checkbox" data-key="w1d5-b"><span>I can compute KV cache size from model config by hand</span></label></li>
+      <li><label><input type="checkbox" data-key="w1v2-d5a"><span>I can draw the Transformer from memory and label every box</span></label></li>
+      <li><label><input type="checkbox" data-key="w1v2-d5b"><span>I can compute attention by hand on a tiny example</span></label></li>
     </ul>
   </div>
 
   <div class="dayplan">
-    <h3>Day 6 · Batching &amp; serving metrics <span class="date">Friday 18 Dec</span></h3>
-    <p class="because">Day 5's "decode is memory-bound". Batching is how we fix it.</p>
+    <h3>Day 6 · How LLMs generate text + the KV cache <span class="date">Friday 18 Dec</span></h3>
+    <p class="because">Day 5's causal mask, and Day 1's "inference is just forward passes".</p>
     <div class="slots">
-      <div class="slot am"><b>Morning:</b> Static vs dynamic vs <strong>continuous</strong> batching, TTFT, TPOT/ITL, throughput, latency percentiles (p50/p99), the throughput–latency trade-off.</div>
-      <div class="slot pm"><b>Night:</b> Write a tiny simulator in plain Python: requests arrive, a scheduler batches them, and you measure TTFT and throughput.</div>
+      <div class="slot am"><b>Morning:</b> <a href="day-06-kv-cache.html">Notes</a>: the generation loop, the wasteful naive loop, the KV cache, prefill vs decode.</div>
+      <div class="slot pm"><b>Night:</b> KV-cache size math, why it's the central inference problem, then the exercise in <code>exercises/day06</code>.</div>
     </div>
     <ul class="checklist">
-      <li><label><input type="checkbox" data-key="w1d6-a"><span>I can explain continuous batching with a bus/elevator analogy</span></label></li>
-      <li><label><input type="checkbox" data-key="w1d6-b"><span>My simulator shows continuous batching beating static batching</span></label></li>
+      <li><label><input type="checkbox" data-key="w1v2-d6a"><span>I can explain why the KV cache works, and prefill vs decode</span></label></li>
+      <li><label><input type="checkbox" data-key="w1v2-d6b"><span>I can compute KV-cache size by hand for any model</span></label></li>
     </ul>
   </div>
 
   <div class="dayplan">
-    <h3>Day 7 · Review + Build day <span class="date">Saturday 19 Dec</span></h3>
-    <p class="because">Everything from this week, put into one piece of code.</p>
+    <h3>Day 7 · Review + build <span class="date">Saturday 19 Dec</span></h3>
+    <p class="because">Everything from this week.</p>
     <div class="slots">
-      <div class="slot am"><b>Morning:</b> Mock interview with Claude, about 45 questions across the week. Re-read your weakest page.</div>
-      <div class="slot pm"><b>Night:</b> Add a KV cache to your NumPy GPT-2. Measure tokens/sec before and after, and explain the speedup with Thursday's math.</div>
+      <div class="slot am"><b>Morning:</b> A mock interview with Claude across the whole week, then re-read your weakest page.</div>
+      <div class="slot pm"><b>Night:</b> Write attention yourself in NumPy and test it against Day 5's hand calculation.</div>
     </div>
     <ul class="checklist">
-      <li><label><input type="checkbox" data-key="w1d7-a"><span>KV-cached GPT-2 works and the speedup is measured</span></label></li>
-      <li><label><input type="checkbox" data-key="w1d7-b"><span>Scored 80%+ in the mock interview</span></label></li>
+      <li><label><input type="checkbox" data-key="w1v2-d7a"><span>Scored 80% or more in the mock interview</span></label></li>
+      <li><label><input type="checkbox" data-key="w1v2-d7b"><span>My NumPy attention matches the hand calculation</span></label></li>
     </ul>
   </div>
 
   <div class="nextbox">
     <h3>Sneak peek: Week 2</h3>
-    <p>PagedAttention and how vLLM manages KV-cache memory like an operating system, writing your own scheduler, prefix caching, and your first look at quantization. Planned next Sunday, adjusted to how this week goes.</p>
+    <p>A real GPT-2 running in NumPy and how it picks words (sampling), what the hardware is doing (CPU vs GPU, memory), back-of-envelope inference math, and batching. Planned next Sunday, adjusted to how this week goes.</p>
   </div>
 </div>
-<script src="assets/common.js?v=8"></script>
+<script src="assets/common.js?v=10"></script>
 </body>
 </html>

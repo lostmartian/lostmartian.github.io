@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Glossary · Inference School</title>
+<link rel="stylesheet" href="assets/style.css?v=10">
+<script src="assets/theme.js?v=10"></script>
+<style>
+  #gsearch { width: 100%; max-width: 520px; font: inherit; font-size: 16px; padding: 9px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); color: var(--ink); }
+  #gsearch:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .glist { margin: 20px 0 0; }
+  .gterm { display: grid; grid-template-columns: minmax(200px, 280px) 1fr; gap: 6px 24px; padding: 14px 0; border-top: 1px solid var(--line); }
+  .gterm dt { font-weight: 600; }
+  .gterm dd { margin: 0; color: var(--ink-soft); }
+  .glinks { display: block; font-size: 14px; margin-top: 4px; }
+  @media (max-width: 700px) { .gterm { grid-template-columns: 1fr; } }
+  @media print { #gsearch, .gcount { display: none; } .gterm { break-inside: avoid; padding: 6pt 0; } }
+</style>
+</head>
+<body class="home">
+<nav class="topnav">
+  <a class="brand" href="index.html">Inference School</a>
+  <span class="spacer"></span>
+  <a href="plan-week-01.html">Week 1 plan</a>
+  <a href="glossary.html"><b>Glossary</b></a>
+</nav>
+<div class="wrap">
+  <header class="hero">
+    <span class="tag">Reference · updated as each day is added</span>
+    <h1>Glossary</h1>
+    <p>Every term used in the notes, in one or two plain sentences, with a link to where it's taught. Forgot what something means? Search here first.</p>
+  </header>
+  <input id="gsearch" type="search" placeholder="Search terms, e.g. gradient, KV cache, encoder" aria-label="Search the glossary">
+  <p class="small gcount" id="gcount"></p>
+  <dl class="glist">
+    <div class="gterm" data-search="activation function a simple bend applied to each neuron&#x27;s output, such as relu (negatives become 0) or sigmoid (squash to 0–1). without it, stacked layers collapse into one straight-line function.">
+      <dt>Activation function</dt>
+      <dd>A simple bend applied to each neuron&#x27;s output, such as ReLU (negatives become 0) or sigmoid (squash to 0–1). Without it, stacked layers collapse into one straight-line function.<span class="glinks">Learn it: <a href="day-01-neural-networks.html#n3">Day 1 §3</a></span></dd>
+    </div>
+    <div class="gterm" data-search="attention a way for each word to look at every other word and pull in information from the relevant ones, using a weighted average. the core idea of the transformer.">
+      <dt>Attention</dt>
+      <dd>A way for each word to look at every other word and pull in information from the relevant ones, using a weighted average. The core idea of the Transformer.<span class="glinks">Learn it: <a href="day-05-attention.html#s5">Day 5 §5–6</a></span></dd>
+    </div>
+    <div class="gterm" data-search="autoregressive generating one piece at a time and feeding each new piece back in as input for the next. llms write text this way, one token at a time.">
+      <dt>Autoregressive</dt>
+      <dd>Generating one piece at a time and feeding each new piece back in as input for the next. LLMs write text this way, one token at a time.<span class="glinks">Learn it: <a href="day-06-kv-cache.html#b2">Day 6 §2</a></span></dd>
+    </div>
+    <div class="gterm" data-search="backpropagation the efficient way to compute every parameter&#x27;s gradient: after the forward pass and the loss, walk backwards through the layers with the chain rule.">
+      <dt>Backpropagation</dt>
+      <dd>The efficient way to compute every parameter&#x27;s gradient: after the forward pass and the loss, walk backwards through the layers with the chain rule.<span class="glinks">Learn it: <a href="day-01-neural-networks.html#n10">Day 1 §10</a></span></dd>
+    </div>
+    <div class="gterm" data-search="batch several inputs processed together in one forward pass, sharing the same weights. the weights are read once for the whole batch, which makes each input cheaper.">
+      <dt>Batch</dt>
+      <dd>Several inputs processed together in one forward pass, sharing the same weights. The weights are read once for the whole batch, which makes each input cheaper.<span class="glinks">Learn it: <a href="day-01-neural-networks.html#n7">Day 1 §7</a></span></dd>
+    </div>
+    <div class="gterm" data-search="bias an extra number added to a neuron&#x27;s weighted sum, setting its starting point. a type of parameter.">
+      <dt>Bias</dt>
+      <dd>An extra number added to a neuron&#x27;s weighted sum, setting its starting point. A type of parameter.<span class="glinks">Learn it: <a href="day-01-neural-networks.html#n2">Day 1 §2</a></span></dd>
+    </div>
+    <div class="gterm" data-search="causal mask a rule that stops each token from looking at tokens that come after it. implemented by setting those attention scores to −∞ before softmax.">
+      <dt>Causal mask</dt>
+      <dd>A rule that stops each token from looking at tokens that come after it. Implemented by setting those attention scores to −∞ before softmax.<span class="glinks">Learn it: <a href="day-05-attention.html#s10">Day 5 §10</a></span></dd>
+    </div>
+    <div class="gterm" data-search="compute-bound limited by how fast the chip can do math. prefill is compute-bound.">
+      <dt>Compute-bound</dt>
+      <dd>Limited by how fast the chip can do math. Prefill is compute-bound.<span class="glinks">Learn it: <a href="day-06-kv-cache.html#b6">Day 6 §6</a></span></dd>
+    </div>
+    <div class="gterm" data-search="cross-attention attention where the questions (q) come from one sequence and the keys and values (k, v) from another, e.g. the german decoder looking at the english encoder.">
+      <dt>Cross-attention</dt>
+      <dd>Attention where the questions (Q) come from one sequence and the keys and values (K, V) from another, e.g. the German decoder looking at the English encoder.<span class="glinks">Learn it: <a href="day-05-attention.html#s11">Day 5 §11</a></span></dd>
+    </div>
+    <div class="gterm" data-search="decode (phase) the second phase of generation: producing the answer one token at a time, reading all the weights and the kv cache at every step. memory-bound.">
+      <dt>Decode (phase)</dt>
+      <dd>The second phase of generation: producing the answer one token at a time, reading all the weights and the KV cache at every step. Memory-bound.<span class="glinks">Learn it: <a href="day-06-kv-cache.html#b6">Day 6 §6</a></span></dd>
+    </div>
+    <div class="gterm" data-search="decoder the part of a model that produces output, usually one piece at a time, from what it has been given so far. gpt-style llms are decoder-only. taught properly on day 3.">
+      <dt>Decoder</dt>
+      <dd>The part of a model that produces output, usually one piece at a time, from what it has been given so far. GPT-style LLMs are decoder-only. Taught properly on Day 3.<span class="glinks">Learn it: <a href="day-05-attention.html#s2">Day 5 §2</a> · <a href="day-05-attention.html#s11">Day 5 §11</a></span></dd>
+    </div>
+    <div class="gterm" data-search="embedding a list of numbers (a vector) that represents a token. looked up from a big learned table. similar meanings end up with similar vectors. taught properly on day 3.">
+      <dt>Embedding</dt>
+      <dd>A list of numbers (a vector) that represents a token. Looked up from a big learned table. Similar meanings end up with similar vectors. Taught properly on Day 3.<span class="glinks">Learn it: <a href="day-05-attention.html#s3">Day 5 §3</a></span></dd>
+    </div>
+    <div class="gterm" data-search="encoder the part of a model that reads an input and turns it into an internal representation: numbers that capture its meaning. taught properly on day 3.">
+      <dt>Encoder</dt>
+      <dd>The part of a model that reads an input and turns it into an internal representation: numbers that capture its meaning. Taught properly on Day 3.<span class="glinks">Learn it: <a href="day-05-attention.html#s2">Day 5 §2</a></span></dd>
+    </div>
+    <div class="gterm" data-search="feed-forward network (ffn) the small two-layer neural network applied to each token separately inside every transformer block. holds most of the model&#x27;s parameters.">
+      <dt>Feed-forward network (FFN)</dt>
+      <dd>The small two-layer neural network applied to each token separately inside every Transformer block. Holds most of the model&#x27;s parameters.<span class="glinks">Learn it: <a href="day-05-attention.html#s12">Day 5 §12</a></span></dd>
+    </div>
+    <div class="gterm" data-search="forward pass running inputs through every layer, in order, to get an output. inference consists only of forward passes.">
+      <dt>Forward pass</dt>
+      <dd>Running inputs through every layer, in order, to get an output. Inference consists only of forward passes.<span class="glinks">Learn it: <a href="day-01-neural-networks.html#n5">Day 1 §5</a></span></dd>
+    </div>
+    <div class="gterm" data-search="gqa (grouped-query attention) several query heads share one key/value head. shrinks the kv cache a lot, so more users fit on a gpu.">
+      <dt>GQA (grouped-query attention)</dt>
+      <dd>Several query heads share one key/value head. Shrinks the KV cache a lot, so more users fit on a GPU.<span class="glinks">Learn it: <a href="day-05-attention.html#s9">Day 5 §9</a> · <a href="day-06-kv-cache.html#b7">Day 6 §7</a></span></dd>
+    </div>
+    <div class="gterm" data-search="gradient for one parameter: the slope of the loss with respect to it. it tells you which direction to nudge the parameter, and how strongly, to reduce the loss.">
+      <dt>Gradient</dt>
+      <dd>For one parameter: the slope of the loss with respect to it. It tells you which direction to nudge the parameter, and how strongly, to reduce the loss.<span class="glinks">Learn it: <a href="day-01-neural-networks.html#n9">Day 1 §9</a></span></dd>
+    </div>
+    <div class="gterm" data-search="gradient descent training by repeatedly nudging every parameter a small step against its gradient.">
+      <dt>Gradient descent</dt>
+      <dd>Training by repeatedly nudging every parameter a small step against its gradient.<span class="glinks">Learn it: <a href="day-01-neural-networks.html#n9">Day 1 §9</a></span></dd>
+    </div>
+    <div class="gterm" data-search="hidden layer any layer between the input and the output. you never see its numbers directly.">
+      <dt>Hidden layer</dt>
+      <dd>Any layer between the input and the output. You never see its numbers directly.<span class="glinks">Learn it: <a href="day-01-neural-networks.html#n5">Day 1 §5</a></span></dd>
+    </div>
+    <div class="gterm" data-search="hidden state in an rnn, the running-summary vector it carries from word to word.">
+      <dt>Hidden state</dt>
+      <dd>In an RNN, the running-summary vector it carries from word to word.<span class="glinks">Learn it: <a href="day-05-attention.html#s1">Day 5 §1</a></span></dd>
+    </div>
+    <div class="gterm" data-search="inference using a trained model, with its weights frozen, to answer real requests. forward passes only. the focus of this course.">
+      <dt>Inference</dt>
+      <dd>Using a trained model, with its weights frozen, to answer real requests. Forward passes only. The focus of this course.<span class="glinks">Learn it: <a href="day-01-neural-networks.html#n1">Day 1 §1</a> · <a href="day-01-neural-networks.html#n11">Day 1 §11</a></span></dd>
+    </div>
+    <div class="gterm" data-search="kv cache stored keys and values of every past token, kept so they aren&#x27;t recomputed at each generation step. grows with every token and is a major user of gpu memory.">
+      <dt>KV cache</dt>
+      <dd>Stored keys and values of every past token, kept so they aren&#x27;t recomputed at each generation step. Grows with every token and is a major user of GPU memory.<span class="glinks">Learn it: <a href="day-06-kv-cache.html#b5">Day 6 §5</a></span></dd>
+    </div>
+    <div class="gterm" data-search="layer a group of neurons that all read the same inputs. computing a layer is one matrix multiplication: y = f(xw + b).">
+      <dt>Layer</dt>
+      <dd>A group of neurons that all read the same inputs. Computing a layer is one matrix multiplication: y = f(xW + b).<span class="glinks">Learn it: <a href="day-01-neural-networks.html#n4">Day 1 §4</a></span></dd>
+    </div>
+    <div class="gterm" data-search="layernorm rescales each token&#x27;s vector to a standard average and spread, keeping numbers stable through many layers.">
+      <dt>LayerNorm</dt>
+      <dd>Rescales each token&#x27;s vector to a standard average and spread, keeping numbers stable through many layers.<span class="glinks">Learn it: <a href="day-05-attention.html#s13">Day 5 §13</a></span></dd>
+    </div>
+    <div class="gterm" data-search="learning rate how big each gradient-descent step is. too big and training overshoots or diverges; too small and it crawls.">
+      <dt>Learning rate</dt>
+      <dd>How big each gradient-descent step is. Too big and training overshoots or diverges; too small and it crawls.<span class="glinks">Learn it: <a href="day-01-neural-networks.html#n9">Day 1 §9</a></span></dd>
+    </div>
+    <div class="gterm" data-search="logits the raw output scores of a model, one per possible token, before softmax turns them into probabilities.">
+      <dt>Logits</dt>
+      <dd>The raw output scores of a model, one per possible token, before softmax turns them into probabilities.<span class="glinks">Learn it: <a href="day-05-attention.html#s14">Day 5 §14</a></span></dd>
+    </div>
+    <div class="gterm" data-search="loss one number measuring how wrong the network&#x27;s output is. training tries to make it small.">
+      <dt>Loss</dt>
+      <dd>One number measuring how wrong the network&#x27;s output is. Training tries to make it small.<span class="glinks">Learn it: <a href="day-01-neural-networks.html#n8">Day 1 §8</a></span></dd>
+    </div>
+    <div class="gterm" data-search="matrix multiplication (matmul) multiplying grids of numbers by the row-times-column rule. every layer is one, and it&#x27;s the bulk of all inference work. taught properly on day 2.">
+      <dt>Matrix multiplication (matmul)</dt>
+      <dd>Multiplying grids of numbers by the row-times-column rule. Every layer is one, and it&#x27;s the bulk of all inference work. Taught properly on Day 2.<span class="glinks">Learn it: <a href="day-01-neural-networks.html#n4">Day 1 §4</a></span></dd>
+    </div>
+    <div class="gterm" data-search="memory-bound limited by how fast numbers can be moved from memory, not by the math. decode is memory-bound.">
+      <dt>Memory-bound</dt>
+      <dd>Limited by how fast numbers can be moved from memory, not by the math. Decode is memory-bound.<span class="glinks">Learn it: <a href="day-06-kv-cache.html#b6">Day 6 §6</a></span></dd>
+    </div>
+    <div class="gterm" data-search="multi-head attention running several smaller attentions in parallel, each free to focus on a different kind of relationship, then combining them.">
+      <dt>Multi-head attention</dt>
+      <dd>Running several smaller attentions in parallel, each free to focus on a different kind of relationship, then combining them.<span class="glinks">Learn it: <a href="day-05-attention.html#s9">Day 5 §9</a></span></dd>
+    </div>
+    <div class="gterm" data-search="neural network a function with many adjustable numbers (parameters) that turns input numbers into output numbers through layers of multiply, add and bend.">
+      <dt>Neural network</dt>
+      <dd>A function with many adjustable numbers (parameters) that turns input numbers into output numbers through layers of multiply, add and bend.<span class="glinks">Learn it: <a href="day-01-neural-networks.html#n1">Day 1 §1</a></span></dd>
+    </div>
+    <div class="gterm" data-search="neuron the smallest unit: multiply each input by a weight, add them up with a bias, apply an activation function.">
+      <dt>Neuron</dt>
+      <dd>The smallest unit: multiply each input by a weight, add them up with a bias, apply an activation function.<span class="glinks">Learn it: <a href="day-01-neural-networks.html#n2">Day 1 §2</a></span></dd>
+    </div>
+    <div class="gterm" data-search="parameters all the adjustable numbers in a network (weights and biases). their count sets the model&#x27;s size: &quot;8b&quot; means 8 billion. memory for weights = parameters × bytes per parameter.">
+      <dt>Parameters</dt>
+      <dd>All the adjustable numbers in a network (weights and biases). Their count sets the model&#x27;s size: &quot;8B&quot; means 8 billion. Memory for weights = parameters × bytes per parameter.<span class="glinks">Learn it: <a href="day-01-neural-networks.html#n6">Day 1 §6</a></span></dd>
+    </div>
+    <div class="gterm" data-search="positional encoding extra numbers added to each token&#x27;s vector to say where it sits in the sentence, since attention alone ignores order.">
+      <dt>Positional encoding</dt>
+      <dd>Extra numbers added to each token&#x27;s vector to say where it sits in the sentence, since attention alone ignores order.<span class="glinks">Learn it: <a href="day-05-attention.html#s4">Day 5 §4</a></span></dd>
+    </div>
+    <div class="gterm" data-search="prefill the first phase of generation: processing the whole prompt in one parallel pass and filling the kv cache. compute-bound. sets the time to first token.">
+      <dt>Prefill</dt>
+      <dd>The first phase of generation: processing the whole prompt in one parallel pass and filling the KV cache. Compute-bound. Sets the time to first token.<span class="glinks">Learn it: <a href="day-06-kv-cache.html#b6">Day 6 §6</a></span></dd>
+    </div>
+    <div class="gterm" data-search="query, key, value (q, k, v) three vectors made from each token for attention. query: what am i looking for? key: what do i offer? value: the information i hand over.">
+      <dt>Query, Key, Value (Q, K, V)</dt>
+      <dd>Three vectors made from each token for attention. Query: what am I looking for? Key: what do I offer? Value: the information I hand over.<span class="glinks">Learn it: <a href="day-05-attention.html#s5">Day 5 §5–6</a></span></dd>
+    </div>
+    <div class="gterm" data-search="relu activation function max(0, z): negatives become 0, positives pass through.">
+      <dt>ReLU</dt>
+      <dd>Activation function max(0, z): negatives become 0, positives pass through.<span class="glinks">Learn it: <a href="day-01-neural-networks.html#n3">Day 1 §3</a></span></dd>
+    </div>
+    <div class="gterm" data-search="residual connection adding a layer&#x27;s input back onto its output (x + f(x)), so each layer only learns an edit and deep stacks stay trainable.">
+      <dt>Residual connection</dt>
+      <dd>Adding a layer&#x27;s input back onto its output (x + f(x)), so each layer only learns an edit and deep stacks stay trainable.<span class="glinks">Learn it: <a href="day-05-attention.html#s13">Day 5 §13</a></span></dd>
+    </div>
+    <div class="gterm" data-search="rnn (recurrent neural network) a network that reads a sequence one item at a time, updating a hidden state. slow (sequential) and forgetful over long distances.">
+      <dt>RNN (recurrent neural network)</dt>
+      <dd>A network that reads a sequence one item at a time, updating a hidden state. Slow (sequential) and forgetful over long distances.<span class="glinks">Learn it: <a href="day-05-attention.html#s1">Day 5 §1</a></span></dd>
+    </div>
+    <div class="gterm" data-search="sigmoid activation function 1 / (1 + e^(−z)) that squashes any number into the range 0 to 1.">
+      <dt>Sigmoid</dt>
+      <dd>Activation function 1 / (1 + e^(−z)) that squashes any number into the range 0 to 1.<span class="glinks">Learn it: <a href="day-01-neural-networks.html#n3">Day 1 §3</a></span></dd>
+    </div>
+    <div class="gterm" data-search="softmax turns a list of scores into positive weights that add up to 1, giving bigger scores a much bigger share. taught properly on day 3.">
+      <dt>Softmax</dt>
+      <dd>Turns a list of scores into positive weights that add up to 1, giving bigger scores a much bigger share. Taught properly on Day 3.<span class="glinks">Learn it: <a href="day-05-attention.html#s6">Day 5 §6</a></span></dd>
+    </div>
+    <div class="gterm" data-search="token a chunk of text (a word or part of a word) that the model treats as one unit, with its own id. taught properly on day 3.">
+      <dt>Token</dt>
+      <dd>A chunk of text (a word or part of a word) that the model treats as one unit, with its own ID. Taught properly on Day 3.<span class="glinks">Learn it: <a href="day-05-attention.html#s3">Day 5 §3</a></span></dd>
+    </div>
+    <div class="gterm" data-search="training finding good parameter values by repeating forward pass, loss, backpropagation and gradient descent over huge amounts of data. done once per model.">
+      <dt>Training</dt>
+      <dd>Finding good parameter values by repeating forward pass, loss, backpropagation and gradient descent over huge amounts of data. Done once per model.<span class="glinks">Learn it: <a href="day-01-neural-networks.html#n11">Day 1 §11</a></span></dd>
+    </div>
+    <div class="gterm" data-search="transformer the architecture from attention is all you need: layers of attention and feed-forward networks with residuals and normalisation. every modern llm is one.">
+      <dt>Transformer</dt>
+      <dd>The architecture from Attention Is All You Need: layers of attention and feed-forward networks with residuals and normalisation. Every modern LLM is one.<span class="glinks">Learn it: <a href="day-05-attention.html">Day 5</a></span></dd>
+    </div>
+    <div class="gterm" data-search="ttft and tpot time to first token (mostly prefill) and time per output token (each decode step). the two main latency numbers in llm serving.">
+      <dt>TTFT and TPOT</dt>
+      <dd>Time to first token (mostly prefill) and time per output token (each decode step). The two main latency numbers in LLM serving.<span class="glinks">Learn it: <a href="day-06-kv-cache.html#b6">Day 6 §6</a></span></dd>
+    </div>
+    <div class="gterm" data-search="vanishing gradient when a gradient shrinks towards zero as it passes back through many steps or layers, so early parts can&#x27;t learn. a key weakness of rnns.">
+      <dt>Vanishing gradient</dt>
+      <dd>When a gradient shrinks towards zero as it passes back through many steps or layers, so early parts can&#x27;t learn. A key weakness of RNNs.<span class="glinks">Learn it: <a href="day-05-attention.html#s1">Day 5 §1</a></span></dd>
+    </div>
+    <div class="gterm" data-search="weight a number that says how much one input matters to one neuron. a type of parameter.">
+      <dt>Weight</dt>
+      <dd>A number that says how much one input matters to one neuron. A type of parameter.<span class="glinks">Learn it: <a href="day-01-neural-networks.html#n2">Day 1 §2</a></span></dd>
+    </div>
+  </dl>
+</div>
+<script src="assets/common.js?v=10"></script>
+<script>
+  (function () {
+    const q = document.getElementById('gsearch');
+    const items = [...document.querySelectorAll('.gterm')];
+    const count = document.getElementById('gcount');
+    function filter() {
+      const s = q.value.trim().toLowerCase();
+      let n = 0;
+      items.forEach(it => { const show = !s || it.dataset.search.includes(s); it.style.display = show ? '' : 'none'; if (show) n++; });
+      count.textContent = s ? `${n} of ${items.length} terms` : `${items.length} terms`;
+    }
+    q.addEventListener('input', filter);
+    filter();
+  })();
+</script>
+</body>
+</html>

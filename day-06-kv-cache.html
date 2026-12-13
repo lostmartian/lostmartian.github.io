@@ -3,9 +3,9 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Day 1 · How LLMs Generate Text &amp; the KV Cache</title>
-<link rel="stylesheet" href="assets/style.css?v=8">
-<script src="assets/theme.js?v=8"></script>
+<title>Day 6 · How LLMs Generate Text &amp; the KV Cache</title>
+<link rel="stylesheet" href="assets/style.css?v=10">
+<script src="assets/theme.js?v=10"></script>
 <link rel="stylesheet" href="assets/katex/katex.min.css">
 <script src="assets/katex/katex.min.js"></script>
 <script src="assets/katex/auto-render.min.js"></script>
@@ -47,16 +47,17 @@
   <a class="brand" href="index.html">Inference School</a>
   <span class="spacer"></span>
   <a href="plan-week-01.html">Week 1 plan</a>
-  <a href="day-01-attention.html">← Day 1a</a>
-  <a href="day-01-kv-cache.html"><b>Day 1b</b></a>
+  <a href="glossary.html">Glossary</a>
+  <a href="day-05-attention.html">← Day 5</a>
+  <a href="day-06-kv-cache.html"><b>Day 6</b></a>
 </nav>
 
 <div class="wrap">
   <header class="hero orange">
-    <span class="tag">Day 1 · Part B · Sunday 13 Dec · Night (~2 h + exercise)</span>
+    <span class="tag">Day 6 · Friday 18 Dec · ~4 hours</span>
     <span class="emoji-float"></span>
     <h1>How LLMs Generate Text &amp; the KV Cache</h1>
-    <p>This morning you learned what a Transformer computes. Tonight you learn how it's actually <em>run</em> to answer a question. This is the first real inference-engineering topic.</p>
+    <p>Yesterday you learned what a Transformer computes. Today you learn how it's actually <em>run</em> to answer a question. This is the first real inference-engineering topic.</p>
     <div class="source">
       <div class="source-label">Sources</div>
       <p class="source-note">This topic isn't from one paper. The main reference is the first one; the other two are covered in later weeks.</p>
@@ -75,7 +76,7 @@
       <div class="source-item">
         <a class="source-title" href="https://arxiv.org/abs/2309.06180" target="_blank" rel="noopener">Efficient Memory Management for Large Language Model Serving with PagedAttention</a>
         <div class="source-meta">Woosuk Kwon, Zhuohan Li, Siyuan Zhuang, Ying Sheng, Lianmin Zheng, Cody Hao Yu, Joseph E. Gonzalez, Hao Zhang, Ion Stoica · UC Berkeley (the vLLM paper)</div>
-        <div class="source-meta"><b>SOSP 2023</b> · first posted September 2023 · KV-cache memory management (Week 2)</div>
+        <div class="source-meta"><b>SOSP 2023</b> · first posted September 2023 · KV-cache memory management (Week 3)</div>
         <div class="source-links"><a href="https://arxiv.org/abs/2309.06180" target="_blank" rel="noopener">arxiv.org/abs/2309.06180</a><a href="https://arxiv.org/pdf/2309.06180" target="_blank" rel="noopener">PDF</a></div>
       </div>
     </div>
@@ -93,7 +94,7 @@
   </div>
 
   <div class="toc" style="margin-top:24px">
-    <b>Map of tonight</b>
+    <b>Map of today</b>
     <ol>
       <li><a href="#b1">From translator to chatbot</a></li>
       <li><a href="#b2">The generation loop</a></li>
@@ -104,14 +105,14 @@
       <li><a href="#b7">How big is the KV cache?</a></li>
       <li><a href="#b8">Why this is THE inference problem</a></li>
       <li><a href="#b9">Pseudocode</a></li>
-      <li><a href="#b10">Tonight's exercise</a></li>
+      <li><a href="#b10">Today's exercise</a></li>
       <li><a href="#b11">Quiz</a></li>
     </ol>
   </div>
 
   <!-- ============================================================ -->
   <h2 id="b1"><span class="num">1</span> From translator to chatbot</h2>
-  <p>Remember the plot twist from this morning: GPT, Claude and Llama are <strong>decoder-only</strong>. There's no encoder and no cross-attention, just a tall stack of <em>masked self-attention + FFN</em> blocks.</p>
+  <p>Remember the plot twist from yesterday: GPT, Claude and Llama are <strong>decoder-only</strong>. There's no encoder and no cross-attention, just a tall stack of <em>masked self-attention + FFN</em> blocks.</p>
   <p>They're trained on one simple game: <strong>"given these tokens, predict the next one."</strong> Your prompt and the model's answer are just one long sequence of tokens.</p>
 
   <figure class="figure-card">
@@ -144,7 +145,7 @@
   <p>To write a whole answer, we play the game over and over:</p>
   <ol class="steps">
     <li>Feed in all tokens so far.</li>
-    <li>Get probabilities for the next token. Pick one (Tuesday covers <em>how</em> to pick).</li>
+    <li>Get probabilities for the next token. Pick one (Week 2 covers <em>how</em> to pick).</li>
     <li>Stick it on the end.</li>
     <li>Repeat until the model outputs a special <code>&lt;end&gt;</code> token or we hit a length limit.</li>
   </ol>
@@ -274,7 +275,7 @@
 
   <div class="callout interview">
     <span class="label">Interview favourite</span>
-    <em>"What's the difference between prefill and decode, and which is the bottleneck?"</em> Prefill is compute-bound and sets TTFT. Decode is memory-bandwidth-bound and sets TPOT. For long answers, decode dominates total time. On Thursday you'll prove this with numbers.
+    <em>"What's the difference between prefill and decode, and which is the bottleneck?"</em> Prefill is compute-bound and sets TTFT. Decode is memory-bandwidth-bound and sets TPOT. For long answers, decode dominates total time. In Week 2 you'll prove this with numbers.
   </div>
 
   <!-- ============================================================ -->
@@ -322,7 +323,7 @@
   <h2 id="b8"><span class="num">8</span> Why this is THE inference problem</h2>
   <p>Put the pieces together:</p>
   <ol class="steps">
-    <li>Decode is slow per user, so to use the expensive GPU well we must serve <strong>many users at once</strong> (batching, Friday's topic).</li>
+    <li>Decode is slow per user, so to use the expensive GPU well we must serve <strong>many users at once</strong> (batching, a Week 2 topic).</li>
     <li>But every user needs their own KV cache, and the caches are <strong>huge</strong>.</li>
     <li>GPU memory is limited (80 GB on an H100, with ~16+ GB already taken by weights).</li>
     <li>So <strong>KV-cache memory decides how many users you can serve</strong>, which decides cost per token. </li>
@@ -331,16 +332,16 @@
   <table>
     <tr><th>Technique</th><th>Idea in one line</th><th>When</th></tr>
     <tr><td><b>GQA / MQA</b></td><td>Fewer K/V heads, so a smaller cache</td><td>Model design</td></tr>
-    <tr><td><b>PagedAttention</b> (vLLM)</td><td>Store the cache in small pages like an OS, with no wasted memory</td><td>Week 2</td></tr>
-    <tr><td><b>Prefix caching</b></td><td>Users who share the same system prompt share its cache</td><td>Week 2</td></tr>
-    <tr><td><b>KV quantization</b></td><td>Store K/V in 8 or 4 bits instead of 16</td><td>Week 3–4</td></tr>
-    <tr><td><b>Continuous batching</b></td><td>Swap finished users out and new ones in at every step</td><td>Friday</td></tr>
+    <tr><td><b>PagedAttention</b> (vLLM)</td><td>Store the cache in small pages like an OS, with no wasted memory</td><td>Week 3</td></tr>
+    <tr><td><b>Prefix caching</b></td><td>Users who share the same system prompt share its cache</td><td>Week 3</td></tr>
+    <tr><td><b>KV quantization</b></td><td>Store K/V in 8 or 4 bits instead of 16</td><td>Week 4–5</td></tr>
+    <tr><td><b>Continuous batching</b></td><td>Swap finished users out and new ones in at every step</td><td>Week 2</td></tr>
     <tr><td><b>Prefill/decode disaggregation</b></td><td>Run the two phases on different GPUs</td><td>Later</td></tr>
   </table>
 
   <!-- ============================================================ -->
   <h2 id="b9"><span class="num">9</span> Pseudocode: generation with a KV cache</h2>
-  <p>Read this slowly and match it to the widget above. On Saturday you'll write the real version.</p>
+  <p>Read this slowly and match it to the widget above. In Week 2 you'll write the real version.</p>
 <pre><code><span class="kw">def</span> generate(model, prompt_tokens, max_new=<span class="n">100</span>):
     cache = [{<span class="s">"K"</span>: [], <span class="s">"V"</span>: []} <span class="kw">for</span> _ <span class="kw">in</span> range(model.n_layers)]   <span class="c"># one per layer</span>
 
@@ -367,13 +368,13 @@
     <span class="kw">return</span> softmax(q @ K.T / sqrt(d_k)) @ V           <span class="c"># (causal mask needed during prefill)</span></code></pre>
 
   <!-- ============================================================ -->
-  <h2 id="b10"><span class="num">10</span> Tonight's exercise </h2>
-  <p>Open <code>exercises/day01/day01.py</code> in this folder. It needs <strong>no installs</strong>, only plain Python, which your Mac already has. Fill in the 4 <code>TODO</code>s, then run:</p>
-<pre><code>cd ~/Desktop/client_projects/notes/inference/exercises/day01
-python3 day01.py</code></pre>
-  <p>It prints a pass or fail line for each part. When you're done, tell Claude <strong>"check day 1"</strong>. It will read your code, run it and give you feedback, with no copy-pasting.</p>
+  <h2 id="b10"><span class="num">10</span> Today's exercise</h2>
+  <p>Open <code>exercises/day06/day06.py</code> in this folder. It needs <strong>no installs</strong>, only plain Python, which your Mac already has. Fill in the 4 <code>TODO</code>s, then run:</p>
+<pre><code>cd ~/Desktop/client_projects/notes/inference/exercises/day06
+python3 day06.py</code></pre>
+  <p>It prints a pass or fail line for each part. When you're done, tell Claude <strong>"check day 6"</strong>. It will read your code, run it and give you feedback, with no copy-pasting.</p>
   <div class="grid">
-    <div class="mini"><h4>Part 1 </h4><p>Attention for one query, in plain Python lists, matching this morning's hand calculation.</p></div>
+    <div class="mini"><h4>Part 1 </h4><p>Attention for one query, in plain Python lists, matching yesterday's hand calculation.</p></div>
     <div class="mini"><h4>Part 2 </h4><p>Count token computations: naive loop vs KV cache.</p></div>
     <div class="mini"><h4>Part 3 </h4><p>A KV-cache size function. Use it to answer: how many 8k-token users fit on an 80 GB GPU?</p></div>
     <div class="mini"><h4>Part 4 </h4><p>Write 3–5 sentences in your own words explaining prefill vs decode, as if to an interviewer.</p></div>
@@ -392,22 +393,22 @@ python3 day01.py</code></pre>
     <details><summary>Why does KV-cache size matter for cost?</summary><div class="ans">GPU memory is limited. A bigger per-user cache means fewer users can be batched at once, so lower throughput and a higher cost per token.</div></details>
   </div>
 
-  <h3>Day 1 done when you can…</h3>
+  <h3>Day 6 done when you can…</h3>
   <ul class="checklist">
     <li><label><input type="checkbox" data-key="d1b-1"><span>Explain the generation loop and why it's sequential</span></label></li>
     <li><label><input type="checkbox" data-key="d1b-2"><span>Explain why the KV cache works (causal mask → frozen K, V)</span></label></li>
     <li><label><input type="checkbox" data-key="d1b-3"><span>Explain prefill vs decode, TTFT vs TPOT</span></label></li>
     <li><label><input type="checkbox" data-key="d1b-4"><span>Compute KV cache size by hand for any model</span></label></li>
-    <li><label><input type="checkbox" data-key="d1b-5"><span>Finish <code>exercises/day01/day01.py</code> (all passing) and ask Claude to check it</span></label></li>
+    <li><label><input type="checkbox" data-key="d1b-5"><span>Finish <code>exercises/day06/day06.py</code> (all passing) and ask Claude to check it</span></label></li>
   </ul>
 
   <div class="nextbox">
-    <h3>Tomorrow (Mon): Tensors &amp; shapes in NumPy</h3>
-    <p>You've seen attention in formulas. Tomorrow you <em>build</em> it: matrices, shapes, broadcasting, then multi-head causal attention from scratch. We'll install NumPy (about 40 MB) first thing.</p>
+    <h3>Tomorrow (Sat): Review + build</h3>
+    <p>A mock interview across the whole week, then you write attention yourself in NumPy and test it against the hand calculation from Day 5.</p>
   </div>
 </div>
 
-<script src="assets/common.js?v=8"></script>
+<script src="assets/common.js?v=10"></script>
 <script>
 // ---------- KV cache stepper ----------
 (function () {
