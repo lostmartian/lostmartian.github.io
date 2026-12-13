@@ -1,0 +1,458 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Day 1 · How LLMs Generate Text &amp; the KV Cache </title>
+<link rel="stylesheet" href="assets/style.css?v=6">
+<script src="assets/theme.js?v=6"></script>
+<link rel="stylesheet" href="assets/katex/katex.min.css">
+<script src="assets/katex/katex.min.js"></script>
+<script src="assets/katex/auto-render.min.js"></script>
+<script>
+  document.addEventListener('DOMContentLoaded', function () {
+    renderMathInElement(document.body, {
+      delimiters: [
+        { left: '$$', right: '$$', display: true },
+        { left: '\\(', right: '\\)', display: false }
+      ],
+      throwOnError: false
+    });
+  });
+</script>
+<style>
+  .tokrow { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; align-items: center; min-height: 46px; }
+  .tok { padding: 6px 12px; border-radius: 10px; font-weight: 700; border: 2px solid var(--line); background: var(--paper); color: var(--ink); font-size: 16px; position: relative; transition: all .25s; }
+  .tok.prompt { background: var(--blue-soft); border-color: var(--blue); }
+  .tok.gen { background: var(--accent-soft); border-color: var(--accent-line); }
+  .tok.new { background: var(--pink); color: #fff; border-color: var(--pink); transform: scale(1.08); }
+  .tok.recompute { outline: 3px dashed var(--red); outline-offset: 2px; }
+  .tok.cached::after { content: 'K V'; position: absolute; top: -10px; right: -6px; font-size: 9px; background: var(--green); color: #fff; padding: 0 4px; border-radius: 6px; font-family: 'JetBrains Mono'; }
+  .counter { display: flex; gap: 14px; flex-wrap: wrap; margin-top: 10px; }
+  .counter div { flex: 1; min-width: 180px; background: var(--bg); border-radius: 12px; padding: 10px 14px; font-size: 15px; }
+  .counter b { font-size: 26px; font-family: inherit; display: block; }
+  .calc { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px 16px; }
+  .calc label { font-size: 14px; font-weight: 700; color: var(--ink-soft); display: block; }
+  .calc input, .calc select { width: 100%; font-family: 'JetBrains Mono'; font-size: 16px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); color: var(--ink); }
+  .bigresult { margin-top: 14px; padding: 14px 18px; border-radius: 14px; background: var(--accent-soft); border: 1px solid var(--accent-line); font-size: 17px; }
+  .bigresult b { font-family: inherit; font-size: 28px; color: var(--purple); }
+  .phase { border-radius: 20px; padding: 18px 22px; }
+  .phase h4 { margin: 0 0 6px; font-size: 22px; }
+  .phase.pre { background: var(--blue-soft); border: 1px solid var(--line); border-left: 4px solid var(--blue); }
+  .phase.dec { background: var(--orange-soft); border: 1px solid var(--line); border-left: 4px solid var(--orange); }
+</style>
+</head>
+<body>
+<nav class="topnav">
+  <a class="brand" href="index.html">Inference School</a>
+  <span class="spacer"></span>
+  <a href="plan-week-01.html">Week 1 plan</a>
+  <a href="day-01-attention.html">← Day 1a</a>
+  <a href="day-01-kv-cache.html"><b>Day 1b</b></a>
+</nav>
+
+<div class="wrap">
+  <header class="hero orange">
+    <span class="tag">Day 1 · Part B · Sunday 13 Dec · Night (~2 h + exercise)</span>
+    <span class="emoji-float"></span>
+    <h1>How LLMs Generate Text &amp; the KV Cache</h1>
+    <p>This morning you learned what a Transformer computes. Tonight you learn how it's actually <em>run</em> to answer a question. This is the first real inference-engineering topic.</p>
+  </header>
+
+  <div class="tldr">
+    <b>TL;DR</b>
+    <ul>
+      <li>An LLM writes <strong>one token at a time</strong>. Each new token means running the whole model again. This is called <em>autoregressive</em> generation.</li>
+      <li>Done naively, every step recomputes all the old tokens too. Most of that work is wasted.</li>
+      <li>Thanks to the causal mask, old tokens' <span class="pill k">K</span> and <span class="pill v">V</span> never change, so we <strong>save them</strong>. That saved store is the <strong>KV cache</strong>.</li>
+      <li>Generation has two phases: <strong>prefill</strong> (read the whole prompt at once, fast and parallel) and <strong>decode</strong> (one token at a time, slow).</li>
+      <li>The KV cache can grow to <strong>gigabytes per user</strong>. Managing that memory is half of inference engineering.</li>
+    </ul>
+  </div>
+
+  <div class="toc" style="margin-top:24px">
+    <b>Map of tonight</b>
+    <ol>
+      <li><a href="#b1">From translator to chatbot</a></li>
+      <li><a href="#b2">The generation loop</a></li>
+      <li><a href="#b3">The wasteful naive loop</a></li>
+      <li><a href="#b4">The key observation</a></li>
+      <li><a href="#b5">The KV cache</a></li>
+      <li><a href="#b6">Prefill vs decode</a></li>
+      <li><a href="#b7">How big is the KV cache?</a></li>
+      <li><a href="#b8">Why this is THE inference problem</a></li>
+      <li><a href="#b9">Pseudocode</a></li>
+      <li><a href="#b10">Tonight's exercise</a></li>
+      <li><a href="#b11">Quiz</a></li>
+    </ol>
+  </div>
+
+  <!-- ============================================================ -->
+  <h2 id="b1"><span class="num">1</span> From translator to chatbot</h2>
+  <p>Remember the plot twist from this morning: GPT, Claude and Llama are <strong>decoder-only</strong>. There's no encoder and no cross-attention, just a tall stack of <em>masked self-attention + FFN</em> blocks.</p>
+  <p>They're trained on one simple game: <strong>"given these tokens, predict the next one."</strong> Your prompt and the model's answer are just one long sequence of tokens.</p>
+
+  <figure class="figure-card">
+    <svg viewBox="0 0 700 190" xmlns="http://www.w3.org/2000/svg" font-family="Inter" font-size="15">
+      <defs><marker id="b1a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#1f2328"/></marker></defs>
+      <g font-weight="700">
+        <rect x="20" y="130" width="70" height="36" rx="9" fill="#eff6ff" stroke="#2563eb" stroke-width="2"/><text x="55" y="153" text-anchor="middle">The</text>
+        <rect x="100" y="130" width="70" height="36" rx="9" fill="#eff6ff" stroke="#2563eb" stroke-width="2"/><text x="135" y="153" text-anchor="middle">cat</text>
+        <rect x="180" y="130" width="70" height="36" rx="9" fill="#eff6ff" stroke="#2563eb" stroke-width="2"/><text x="215" y="153" text-anchor="middle">sat</text>
+        <rect x="260" y="130" width="70" height="36" rx="9" fill="#eff6ff" stroke="#2563eb" stroke-width="2"/><text x="295" y="153" text-anchor="middle">on</text>
+      </g>
+      <rect x="20" y="50" width="310" height="60" rx="14" fill="#fafafa" stroke="#475569" stroke-width="2.5"/>
+      <text x="175" y="78" text-anchor="middle" font-family="Inter" font-weight="700" fill="#475569" font-size="17">Decoder-only Transformer</text>
+      <text x="175" y="98" text-anchor="middle" font-size="13" fill="#57606a">(e.g. 32 layers of masked attention + FFN)</text>
+      <g stroke="#1f2328" stroke-width="2" marker-end="url(#b1a)"><line x1="175" y1="128" x2="175" y2="112"/><line x1="332" y1="80" x2="398" y2="80"/></g>
+      <g font-size="14">
+        <text x="410" y="40" font-weight="800">probabilities for the NEXT token:</text>
+        <rect x="410" y="52" width="180" height="20" rx="5" fill="#0f766e"/><text x="415" y="67" fill="#fff" font-weight="700">the 62%</text>
+        <rect x="410" y="78" width="60" height="20" rx="5" fill="#5eead4"/><text x="415" y="93" font-weight="700">a 21%</text>
+        <rect x="410" y="104" width="25" height="20" rx="5" fill="#ccfbf1"/><text x="440" y="119">my 8%</text>
+        <text x="410" y="145" fill="#57606a">… one score for every one of</text>
+        <text x="410" y="163" fill="#57606a">~128,000 tokens in the vocabulary</text>
+      </g>
+    </svg>
+    <figcaption>One forward pass gives you one next token. That's all an LLM does.</figcaption>
+  </figure>
+
+  <!-- ============================================================ -->
+  <h2 id="b2"><span class="num">2</span> The generation loop</h2>
+  <p>To write a whole answer, we play the game over and over:</p>
+  <ol class="steps">
+    <li>Feed in all tokens so far.</li>
+    <li>Get probabilities for the next token. Pick one (Tuesday covers <em>how</em> to pick).</li>
+    <li>Stick it on the end.</li>
+    <li>Repeat until the model outputs a special <code>&lt;end&gt;</code> token or we hit a length limit.</li>
+  </ol>
+  <div class="callout analogy">
+    <span class="label">Analogy: phone keyboard autocomplete</span>
+    You know the game where you keep tapping the middle suggestion on your phone keyboard to see what sentence comes out? An LLM is that, but with a very smart keyboard. Each word you "accept" becomes input for the next suggestion. That's what <strong>autoregressive</strong> means: the output feeds back into the input.
+  </div>
+  <div class="callout warn">
+    <span class="label">The unavoidable slowness</span>
+    Token 5 can't be computed until token 4 is chosen. So <strong>generation is sequential</strong>: a 500-token answer means 500 runs of the model, one after another. (Sound familiar? It's the RNN problem, back again at inference time!) Nothing can make this loop parallel within a single answer. We can only make each step <em>cheaper</em>, or serve <em>many users</em> at once.
+  </div>
+
+  <!-- ============================================================ -->
+  <h2 id="b3"><span class="num">3</span> The wasteful naive loop</h2>
+  <p>The simplest code feeds the <em>entire</em> sequence into the model every step:</p>
+<pre><code>tokens = tokenize(<span class="s">"The cat sat on"</span>)
+<span class="kw">for</span> step <span class="kw">in</span> range(<span class="n">100</span>):
+    logits = model(tokens)              <span class="c"># runs ALL tokens through ALL layers </span>
+    next_tok = pick(logits[-<span class="n">1</span>])          <span class="c"># but we only use the LAST position!</span>
+    tokens.append(next_tok)</code></pre>
+  <p>Step 1 processes 4 tokens. Step 2 processes 5. Step 3 processes 6… We recompute "The", "cat", "sat" and "on" <em>every single time</em>, even though nothing about them changed.</p>
+  <div class="eq">
+    <div class="math">$$\text{token-passes (naive)} = P + (P+1) + \dots + (P+T-1) \;\approx\; P\cdot T + \tfrac{T^2}{2}$$</div>
+    <div class="plain">For a prompt of P tokens and T new tokens, the naive loop does roughly P×T + T²/2 token computations. With P = 1000 and T = 1000 that's about <b>1.5 million</b>, when only about 2,000 are really needed.</div>
+  </div>
+
+  <!-- ============================================================ -->
+  <h2 id="b4"><span class="num">4</span> The key observation </h2>
+  <p>Recall the <strong>causal mask</strong>: each token can only look at itself and the tokens <em>before</em> it. So:</p>
+  <div class="card" style="border-color:var(--green)">
+    <ul style="margin:0">
+      <li>Token "cat"'s output depends only on "The" and "cat". Adding "sat" later <strong>cannot change it</strong>.</li>
+      <li>So "cat"'s <span class="k">K</span> and <span class="v">V</span> vectors, in every layer, are <strong>frozen forever</strong> once computed.</li>
+      <li>To produce the next token, the only <em>new</em> question being asked is from the <strong>newest token</strong>: its <span class="q">Q</span>.</li>
+    </ul>
+  </div>
+  <p>In the attention formula, the new token needs:</p>
+  <div class="eq">
+    <div class="math">$$\text{out}_{new} = \text{softmax}\!\left(\frac{\color{#2563eb}{q_{new}}\, [\color{#ea580c}{K_{old}}; \color{#ea580c}{k_{new}}]^T}{\sqrt{d_k}}\right) [\color{#16a34a}{V_{old}}; \color{#16a34a}{v_{new}}]$$</div>
+    <div class="plain">The new token's query is compared against all keys (old ones plus its own) and blends all values. The old K's and V's are needed, but they're the same numbers as last time. <b>Why recompute them? Just keep them!</b></div>
+  </div>
+
+  <!-- ============================================================ -->
+  <h2 id="b5"><span class="num">5</span> The KV cache</h2>
+  <p>The <strong>KV cache</strong> is a memory store that keeps every past token's K and V vectors, <strong>for every layer and every head</strong>. Each decode step then:</p>
+  <ol class="steps">
+    <li>Runs <strong>only the newest token</strong> through the model.</li>
+    <li>In each layer, computes that token's q, k, v (one row each, cheap!).</li>
+    <li><strong>Appends</strong> k and v to that layer's cache.</li>
+    <li>Does attention: new q against <em>all</em> cached K's, blending all cached V's.</li>
+  </ol>
+  <div class="callout analogy">
+    <span class="label">Analogy: notes in a meeting</span>
+    Without a cache, every time a new person speaks, you'd ask everyone in the room to repeat what they said earlier. With a cache, you keep notes. When someone new speaks, you just add a line to your notes and read through them.
+  </div>
+
+  <div class="widget">
+    <div class="wtitle">Watch the cache grow</div>
+    <p class="small">Prompt (blue) = "The cat sat on". Press <b>Next token</b>. Red dashed outline = recomputed this step. Green <code>K V</code> badge = read from the cache. Orange = the one new token computed this step.</p>
+    <div>
+      <button class="btn" id="kv-next">Next token ▶</button>
+      <button class="btn ghost" id="kv-reset">Reset</button>
+      <label style="margin-left:10px;font-weight:700"><input type="checkbox" id="kv-on" checked style="width:18px;height:18px;accent-color:var(--purple);vertical-align:middle"> use KV cache</label>
+    </div>
+    <div class="tokrow" id="kv-row"></div>
+    <div class="counter">
+      <div>Token computations this step<b id="kv-step">–</b></div>
+      <div>Total token computations so far<b id="kv-total">0</b></div>
+      <div>KV cache entries stored<b id="kv-size">0</b></div>
+    </div>
+  </div>
+
+  <div class="callout why">
+    <span class="label">Why only K and V? Why not cache Q too?</span>
+    An old token's Q was only ever used to compute <em>that old token's</em> output, and we never need that again. Future tokens only look at old tokens' <strong>keys</strong> (to score them) and <strong>values</strong> (to blend them). So Q is used once and thrown away, while K and V get reused every step.
+  </div>
+
+  <div class="callout infer">
+    <span class="label">The trade</span>
+    The KV cache swaps <strong>compute</strong> for <strong>memory</strong>. We do far less math, but we must store a growing pile of vectors. That trade-off, compute vs memory, is the theme of this whole course.
+  </div>
+
+  <!-- ============================================================ -->
+  <h2 id="b6"><span class="num">6</span> Two phases: prefill vs decode</h2>
+  <p>With a KV cache, every request goes through two very different phases:</p>
+  <div class="grid">
+    <div class="phase pre">
+      <h4>Prefill</h4>
+      <p>Process the <strong>whole prompt in one go</strong>. All prompt tokens go through the model together, in parallel, like training. Fill the KV cache, and output the <strong>first</strong> token.</p>
+      <p><b>Character:</b> lots of math at once, so the GPU's arithmetic units are busy. Called <em>compute-bound</em>.</p>
+      <p><b>Measured by:</b> <span class="pill p">TTFT</span>, time to first token.</p>
+    </div>
+    <div class="phase dec">
+      <h4>Decode</h4>
+      <p>Generate the rest <strong>one token at a time</strong>. Each step: one token in, read the entire cache, one token out.</p>
+      <p><b>Character:</b> very little math per step, but all the model weights (and the cache) must be read from memory every step. Called <em>memory-bound</em>.</p>
+      <p><b>Measured by:</b> <span class="pill r">TPOT</span>, time per output token (also called ITL, inter-token latency).</p>
+    </div>
+  </div>
+
+  <figure class="figure-card">
+    <svg viewBox="0 0 700 150" xmlns="http://www.w3.org/2000/svg" font-family="Inter" font-size="14">
+      <line x1="20" y1="110" x2="680" y2="110" stroke="#1f2328" stroke-width="2"/>
+      <text x="660" y="135" font-size="12" fill="#57606a">time →</text>
+      <rect x="30" y="50" width="170" height="50" rx="10" fill="#2563eb"/>
+      <text x="115" y="80" text-anchor="middle" fill="#fff" font-weight="800">PREFILL (whole prompt)</text>
+      <g fill="#ea580c">
+        <rect x="210" y="62" width="34" height="38" rx="6"/><rect x="250" y="62" width="34" height="38" rx="6"/><rect x="290" y="62" width="34" height="38" rx="6"/>
+        <rect x="330" y="62" width="34" height="38" rx="6"/><rect x="370" y="62" width="34" height="38" rx="6"/><rect x="410" y="62" width="34" height="38" rx="6"/>
+        <rect x="450" y="62" width="34" height="38" rx="6"/><rect x="490" y="62" width="34" height="38" rx="6"/><rect x="530" y="62" width="34" height="38" rx="6"/>
+        <rect x="570" y="62" width="34" height="38" rx="6"/><rect x="610" y="62" width="34" height="38" rx="6"/>
+      </g>
+      <text x="430" y="52" text-anchor="middle" font-weight="800" fill="#c2410c">DECODE: one token per step</text>
+      <line x1="30" y1="125" x2="210" y2="125" stroke="#475569" stroke-width="3"/>
+      <text x="120" y="143" text-anchor="middle" font-weight="800" fill="#475569">TTFT</text>
+      <line x1="250" y1="125" x2="284" y2="125" stroke="#0f766e" stroke-width="3"/>
+      <text x="267" y="143" text-anchor="middle" font-weight="800" fill="#0f766e">TPOT</text>
+      <text x="227" y="40" text-anchor="middle" font-size="22"></text>
+    </svg>
+    <figcaption>One request's timeline. Prefill is one big chunk. Decode is many small, equal steps.</figcaption>
+  </figure>
+
+  <div class="callout analogy">
+    <span class="label">Analogy: a restaurant</span>
+    <strong>Prefill</strong> is the chef reading your entire order at once, which is fast because they take it in at a glance. <strong>Decode</strong> is the chef cooking dishes one at a time. And each dish needs a trip to the walk-in fridge (memory) to fetch <em>all</em> the ingredients (the model weights), even though each dish is small. The fridge trips are the slow part, not the cooking.
+  </div>
+
+  <div class="callout interview">
+    <span class="label">Interview favourite</span>
+    <em>"What's the difference between prefill and decode, and which is the bottleneck?"</em> Prefill is compute-bound and sets TTFT. Decode is memory-bandwidth-bound and sets TPOT. For long answers, decode dominates total time. On Thursday you'll prove this with numbers.
+  </div>
+
+  <!-- ============================================================ -->
+  <h2 id="b7"><span class="num">7</span> How big is the KV cache? </h2>
+  <p>For <strong>every token</strong> we store a K and a V vector, in <strong>every layer</strong>, for every <strong>KV head</strong>:</p>
+  <div class="eq">
+    <div class="math">$$\text{KV bytes per token} = 2 \times n_{layers} \times n_{kv\_heads} \times d_{head} \times \text{bytes per number}$$
+    $$\text{Total} = \text{KV bytes per token} \times \text{tokens} \times \text{batch size}$$</div>
+    <div class="plain">The <b>2</b> is because we store both K and V. Multiply by how many layers, how many K/V heads and how long each head vector is, then by bytes per number (fp16/bf16 = 2 bytes). That gives the cost of one token. Multiply by how many tokens and how many users.</div>
+  </div>
+
+  <p><strong>Worked example: Llama-3-8B</strong> (32 layers, 8 KV heads thanks to GQA, head size 128, bf16):</p>
+  <div class="card">
+    <p style="margin:0;font-family:'JetBrains Mono';font-size:16px">2 × 32 × 8 × 128 × 2 bytes = <b>131,072 bytes ≈ 128 KB per token</b></p>
+    <p style="margin:8px 0 0">→ 8,000-token chat ≈ <b>1 GB</b> · 128,000-token context ≈ <b>16 GB</b>, for <em>one</em> user! The model weights themselves are about 16 GB (8 B params × 2 bytes).</p>
+  </div>
+
+  <div class="widget">
+    <div class="wtitle">KV cache calculator</div>
+    <div class="calc">
+      <div><label>Preset</label>
+        <select id="preset">
+          <option value="12,12,64">GPT-2 small (MHA)</option>
+          <option value="32,8,128" selected>Llama-3-8B (GQA)</option>
+          <option value="32,32,128">Llama-3-8B if it used MHA</option>
+          <option value="80,8,128">Llama-3-70B (GQA)</option>
+        </select></div>
+      <div><label>Layers</label><input id="L" type="number" value="32"></div>
+      <div><label>KV heads</label><input id="H" type="number" value="8"></div>
+      <div><label>Head dim</label><input id="D" type="number" value="128"></div>
+      <div><label>Bytes / number</label>
+        <select id="B"><option value="4">4 (fp32)</option><option value="2" selected>2 (fp16 / bf16)</option><option value="1">1 (fp8 / int8)</option></select></div>
+      <div><label>Context length (tokens)</label><input id="T" type="number" value="8192"></div>
+      <div><label>Batch (users at once)</label><input id="N" type="number" value="1"></div>
+    </div>
+    <div class="bigresult" id="kv-result"></div>
+  </div>
+
+  <div class="callout idea">
+    <span class="label">Try this in the calculator</span>
+    (1) Switch Llama-3-8B from GQA to MHA. The cache becomes 4× bigger. That's exactly why GQA was invented. (2) Set batch = 64 and context = 8192 for Llama-3-70B. Does that fit on one 80 GB GPU? (Spoiler: nope.)
+  </div>
+
+  <!-- ============================================================ -->
+  <h2 id="b8"><span class="num">8</span> Why this is THE inference problem</h2>
+  <p>Put the pieces together:</p>
+  <ol class="steps">
+    <li>Decode is slow per user, so to use the expensive GPU well we must serve <strong>many users at once</strong> (batching, Friday's topic).</li>
+    <li>But every user needs their own KV cache, and the caches are <strong>huge</strong>.</li>
+    <li>GPU memory is limited (80 GB on an H100, with ~16+ GB already taken by weights).</li>
+    <li>So <strong>KV-cache memory decides how many users you can serve</strong>, which decides cost per token. </li>
+  </ol>
+  <p>Almost every famous inference technique is an attack on this problem. You'll learn each of them in the coming weeks:</p>
+  <table>
+    <tr><th>Technique</th><th>Idea in one line</th><th>When</th></tr>
+    <tr><td><b>GQA / MQA</b></td><td>Fewer K/V heads, so a smaller cache</td><td>Model design</td></tr>
+    <tr><td><b>PagedAttention</b> (vLLM)</td><td>Store the cache in small pages like an OS, with no wasted memory</td><td>Week 2</td></tr>
+    <tr><td><b>Prefix caching</b></td><td>Users who share the same system prompt share its cache</td><td>Week 2</td></tr>
+    <tr><td><b>KV quantization</b></td><td>Store K/V in 8 or 4 bits instead of 16</td><td>Week 3–4</td></tr>
+    <tr><td><b>Continuous batching</b></td><td>Swap finished users out and new ones in at every step</td><td>Friday</td></tr>
+    <tr><td><b>Prefill/decode disaggregation</b></td><td>Run the two phases on different GPUs</td><td>Later</td></tr>
+  </table>
+
+  <!-- ============================================================ -->
+  <h2 id="b9"><span class="num">9</span> Pseudocode: generation with a KV cache</h2>
+  <p>Read this slowly and match it to the widget above. On Saturday you'll write the real version.</p>
+<pre><code><span class="kw">def</span> generate(model, prompt_tokens, max_new=<span class="n">100</span>):
+    cache = [{<span class="s">"K"</span>: [], <span class="s">"V"</span>: []} <span class="kw">for</span> _ <span class="kw">in</span> range(model.n_layers)]   <span class="c"># one per layer</span>
+
+    <span class="c"># ---------- PREFILL: whole prompt at once ----------</span>
+    logits = model.forward(prompt_tokens, cache)       <span class="c"># fills cache for every prompt token</span>
+    next_tok = pick(logits[-<span class="n">1</span>])
+    out = [next_tok]                                   <span class="c"># ← first token = TTFT</span>
+
+    <span class="c"># ---------- DECODE: one token per step ----------</span>
+    <span class="kw">for</span> _ <span class="kw">in</span> range(max_new - <span class="n">1</span>):
+        logits = model.forward([next_tok], cache)      <span class="c"># ONLY the new token goes in</span>
+        next_tok = pick(logits[-<span class="n">1</span>])
+        out.append(next_tok)                           <span class="c"># ← each step = TPOT</span>
+        <span class="kw">if</span> next_tok == END: <span class="kw">break</span>
+    <span class="kw">return</span> out
+
+<span class="c"># inside each layer's attention:</span>
+<span class="kw">def</span> attention_with_cache(x, layer_cache, Wq, Wk, Wv):
+    q, k, v = x @ Wq, x @ Wk, x @ Wv                   <span class="c"># only for the NEW token(s)</span>
+    layer_cache[<span class="s">"K"</span>].append(k)                         <span class="c"># remember forever</span>
+    layer_cache[<span class="s">"V"</span>].append(v)
+    K = stack(layer_cache[<span class="s">"K"</span>])                       <span class="c"># all keys so far</span>
+    V = stack(layer_cache[<span class="s">"V"</span>])
+    <span class="kw">return</span> softmax(q @ K.T / sqrt(d_k)) @ V           <span class="c"># (causal mask needed during prefill)</span></code></pre>
+
+  <!-- ============================================================ -->
+  <h2 id="b10"><span class="num">10</span> Tonight's exercise </h2>
+  <p>Open <code>exercises/day01/day01.py</code> in this folder. It needs <strong>no installs</strong>, only plain Python, which your Mac already has. Fill in the 4 <code>TODO</code>s, then run:</p>
+<pre><code>cd ~/Desktop/client_projects/notes/inference/exercises/day01
+python3 day01.py</code></pre>
+  <p>It prints a pass or fail line for each part. When you're done, tell Claude <strong>"check day 1"</strong>. It will read your code, run it and give you feedback, with no copy-pasting.</p>
+  <div class="grid">
+    <div class="mini"><h4>Part 1 </h4><p>Attention for one query, in plain Python lists, matching this morning's hand calculation.</p></div>
+    <div class="mini"><h4>Part 2 </h4><p>Count token computations: naive loop vs KV cache.</p></div>
+    <div class="mini"><h4>Part 3 </h4><p>A KV-cache size function. Use it to answer: how many 8k-token users fit on an 80 GB GPU?</p></div>
+    <div class="mini"><h4>Part 4 </h4><p>Write 3–5 sentences in your own words explaining prefill vs decode, as if to an interviewer.</p></div>
+  </div>
+
+  <!-- ============================================================ -->
+  <h2 id="b11"><span class="num">11</span> Quiz </h2>
+  <div class="quiz">
+    <details><summary>What does "autoregressive" mean?</summary><div class="ans">The model generates one token at a time, and each generated token is fed back in as input for the next step.</div></details>
+    <details><summary>Why is it safe to cache K and V for old tokens?</summary><div class="ans">Because of the causal mask: a token only attends to earlier tokens, so later tokens can't change its K and V. They're fixed once computed.</div></details>
+    <details><summary>Why don't we cache Q?</summary><div class="ans">An old token's query was only needed to compute that old token's own output, which is already done. New tokens only use old keys and values.</div></details>
+    <details><summary>What's TTFT vs TPOT?</summary><div class="ans">TTFT (time to first token) is mostly prefill time. TPOT (time per output token) is the time of each decode step.</div></details>
+    <details><summary>Which phase is compute-bound, and which is memory-bound?</summary><div class="ans">Prefill processes many tokens at once, so it does lots of math per byte read: compute-bound. Decode processes one token but must read all weights and the KV cache: memory-bandwidth-bound.</div></details>
+    <details><summary>Compute the KV cache per token for: 24 layers, 16 KV heads, head dim 64, fp16.</summary><div class="ans">2 × 24 × 16 × 64 × 2 = 98,304 bytes ≈ 96 KB per token.</div></details>
+    <details><summary>How does GQA reduce memory?</summary><div class="ans">Several query heads share one K/V head. With 32 query heads and 8 KV heads, the cache is 4× smaller than with full multi-head attention.</div></details>
+    <details><summary>Why does KV-cache size matter for cost?</summary><div class="ans">GPU memory is limited. A bigger per-user cache means fewer users can be batched at once, so lower throughput and a higher cost per token.</div></details>
+  </div>
+
+  <h3>Day 1 done when you can…</h3>
+  <ul class="checklist">
+    <li><label><input type="checkbox" data-key="d1b-1"><span>Explain the generation loop and why it's sequential</span></label></li>
+    <li><label><input type="checkbox" data-key="d1b-2"><span>Explain why the KV cache works (causal mask → frozen K, V)</span></label></li>
+    <li><label><input type="checkbox" data-key="d1b-3"><span>Explain prefill vs decode, TTFT vs TPOT</span></label></li>
+    <li><label><input type="checkbox" data-key="d1b-4"><span>Compute KV cache size by hand for any model</span></label></li>
+    <li><label><input type="checkbox" data-key="d1b-5"><span>Finish <code>exercises/day01/day01.py</code> (all passing) and ask Claude to check it</span></label></li>
+  </ul>
+
+  <div class="nextbox">
+    <h3>Tomorrow (Mon): Tensors &amp; shapes in NumPy</h3>
+    <p>You've seen attention in formulas. Tomorrow you <em>build</em> it: matrices, shapes, broadcasting, then multi-head causal attention from scratch. We'll install NumPy (about 40 MB) first thing.</p>
+  </div>
+</div>
+
+<script src="assets/common.js?v=6"></script>
+<script>
+// ---------- KV cache stepper ----------
+(function () {
+  const prompt = ['The', 'cat', 'sat', 'on'];
+  const gen = ['the', 'mat', 'and', 'purred', '.', '<end>'];
+  let step = -1, total = 0;
+  const row = document.getElementById('kv-row');
+  const on = document.getElementById('kv-on');
+  function draw(highlight) {
+    const toks = prompt.concat(gen.slice(0, Math.max(0, step)));
+    const cached = step >= 0;
+    row.innerHTML = toks.map((t, i) => {
+      const isPrompt = i < prompt.length;
+      const isNew = step > 0 && i === toks.length - 1;
+      let cls = 'tok ' + (isPrompt ? 'prompt' : 'gen');
+      if (highlight && step === 0) cls += ' recompute';          // prefill: all computed
+      else if (highlight && isNew) cls += ' new';
+      else if (highlight && !on.checked) cls += ' recompute';
+      if (cached && on.checked && !(step === 0) && !isNew) cls += ' cached';
+      if (cached && on.checked && step === 0) cls += ' cached';
+      return `<span class="${cls}">${t.replace('<', '&lt;').replace('>', '&gt;')}</span>`;
+    }).join('') + (step >= gen.length ? ' <span class="small">done!</span>' : '');
+  }
+  function next() {
+    if (step >= gen.length) return;
+    step++;
+    const len = prompt.length + Math.max(0, step);
+    const work = step === 0 ? prompt.length : (on.checked ? 1 : len);
+    total += work;
+    document.getElementById('kv-step').textContent = step === 0 ? `${work} (prefill)` : work;
+    document.getElementById('kv-total').textContent = total;
+    document.getElementById('kv-size').textContent = on.checked ? len : 0;
+    draw(true);
+  }
+  function reset() {
+    step = -1; total = 0;
+    document.getElementById('kv-step').textContent = '–';
+    document.getElementById('kv-total').textContent = 0;
+    document.getElementById('kv-size').textContent = 0;
+    row.innerHTML = prompt.map(t => `<span class="tok prompt">${t}</span>`).join('');
+  }
+  document.getElementById('kv-next').onclick = next;
+  document.getElementById('kv-reset').onclick = reset;
+  on.onchange = reset;
+  reset();
+})();
+
+// ---------- KV calculator ----------
+(function () {
+  const ids = ['L', 'H', 'D', 'B', 'T', 'N'];
+  const el = Object.fromEntries(ids.map(i => [i, document.getElementById(i)]));
+  const fmt = (b) => b >= 1024 ** 3 ? (b / 1024 ** 3).toFixed(2) + ' GB' : b >= 1024 ** 2 ? (b / 1024 ** 2).toFixed(1) + ' MB' : (b / 1024).toFixed(1) + ' KB';
+  function calc() {
+    const [L, H, D, B, T, N] = ids.map(i => Number(el[i].value) || 0);
+    const per = 2 * L * H * D * B;
+    const tot = per * T * N;
+    const fit = tot > 80 * 1024 ** 3 ? 'bigger than an entire 80 GB H100!' : tot > 40 * 1024 ** 3 ? 'over half an H100' : 'fits comfortably';
+    document.getElementById('kv-result').innerHTML =
+      `Per token: <b>${fmt(per)}</b> &nbsp;·&nbsp; Total: <b>${fmt(tot)}</b><br><span class="small">2 × ${L} × ${H} × ${D} × ${B} bytes = ${per.toLocaleString()} bytes/token &nbsp;→&nbsp; × ${T.toLocaleString()} tokens × ${N} users. ${fit}</span>`;
+  }
+  document.getElementById('preset').onchange = (e) => {
+    const [L, H, D] = e.target.value.split(',');
+    el.L.value = L; el.H.value = H; el.D.value = D; calc();
+  };
+  ids.forEach(i => el[i].addEventListener('input', calc));
+  calc();
+})();
+</script>
+</body>
+</html>

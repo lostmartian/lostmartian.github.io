@@ -1,1 +1,114 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"/><link rel="icon" href="/favicon.ico"/><meta name="viewport" content="width=device-width,initial-scale=1"/><meta name="theme-color" content="#000000"/><meta name="description" content="Web site created using create-react-app"/><link rel="apple-touch-icon" href="/logo192.png"/><link rel="manifest" href="/manifest.json"/><link rel="preconnect" href="https://fonts.googleapis.com"/><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/><link href="https://fonts.googleapis.com/css2?family=Work+Sans&display=swap" rel="stylesheet"/><link rel="stylesheet" href="https://cdn-uicons.flaticon.com/uicons-regular-rounded/css/uicons-regular-rounded.css"><link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/devicons/devicon@v2.14.0/devicon.min.css"><title>lostmartian's | Portfolio</title><script defer="defer" src="/static/js/main.633ec0e4.js"></script><link href="/static/css/main.355e5aea.css" rel="stylesheet"></head><body><noscript>You need to enable JavaScript to run this app.</noscript><div id="root"></div></body></html>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Inference School </title>
+<link rel="stylesheet" href="assets/style.css?v=6">
+<script src="assets/theme.js?v=6"></script>
+<style>
+  .daylist { display: grid; gap: 14px; }
+  .day { display: flex; gap: 16px; align-items: center; background: var(--paper); border: 1px solid var(--line);
+    border-radius: 10px; padding: 12px 18px; }
+  .day .d { font-family: inherit; font-weight: 700; min-width: 74px; text-align: center; padding: 6px 0;
+    border-radius: 12px; background: var(--purple-soft); color: var(--purple); line-height: 1.2; font-size: 15px; }
+  .day .d b { display: block; font-size: 22px; }
+  .day.today { border-color: var(--accent); }
+  .day.today .d { background: var(--accent); color: var(--paper); }
+  .day .body { flex: 1; }
+  .day .body .t { font-weight: 800; }
+  .day .links a { display: inline-block; margin: 4px 8px 0 0; font-size: 15px; font-weight: 700; text-decoration: none;
+    background: var(--blue-soft); padding: 2px 12px; border-radius: 999px; }
+  .day .links span.soon { display: inline-block; margin-top: 4px; font-size: 14px; color: var(--ink-soft); }
+  .loop { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+  .loop div { background: var(--paper); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; font-size: 15px; }
+  .loop div b { display: block; font-size: 13px; color: var(--accent); font-weight: 700; letter-spacing: .05em; }
+  .loop div b::before { content: "STEP "; }
+  .meter { height: 18px; background: var(--line); border-radius: 999px; overflow: hidden; margin: 8px 0; }
+  .meter div { height: 100%; width: 0; background: var(--accent); transition: width .4s; }
+</style>
+</head>
+<body class="home">
+<nav class="topnav">
+  <a class="brand" href="index.html">Inference School</a>
+  <span class="spacer"></span>
+  <a href="plan-week-01.html">Week 1 plan</a>
+  <a href="day-01-attention.html">Day 1</a>
+</nav>
+
+<div class="wrap">
+  <header class="hero">
+    <span class="tag">3-month journey · started Sun 13 Dec 2026</span>
+    <span class="emoji-float"></span>
+    <h1>Inference School</h1>
+    <p>From "I sort of get attention" to "I can build and tune an LLM serving system". One day at a time, no textbook pain.</p>
+  </header>
+
+  <h2>The goal</h2>
+  <p>Become genuinely good at <strong>LLM serving systems</strong>, the part of inference engineering that makes models answer fast and cheaply for millions of people. That means schedulers, batching, KV-cache memory, routing and benchmarking. It does not mean writing GPU kernels.</p>
+  <div class="grid">
+    <div class="mini" style="opacity:.6"><h4>Kernels</h4><p>CUDA / Triton, making GPU math faster. <em>Not our focus.</em></p></div>
+    <div class="mini" style="opacity:.75"><h4>Model-side tricks</h4><p>Quantization, speculative decoding. <em>We learn the ideas.</em></p></div>
+    <div class="mini" style="border-color:var(--accent); border-width:2px"><h4>Serving systems (our focus)</h4><p>Batching, schedulers, KV cache, routing, scaling. <strong>Our home turf.</strong></p></div>
+  </div>
+
+  <h2>How every day works</h2>
+  <div class="loop">
+    <div><b>1</b>Read the day's notes (morning)</div>
+    <div><b>2</b>Do the exercise in <code>exercises/</code> (night)</div>
+    <div><b>3</b>Tell Claude "check day N". It reads and runs your code</div>
+    <div><b>4</b>Answer the quiz out loud, like an interview</div>
+  </div>
+
+  <h2>Your progress</h2>
+  <div class="card">
+    <div id="progtext">0 of 0 items done</div>
+    <div class="meter"><div id="progbar"></div></div>
+    <span class="small">Ticks are saved in this browser. Tick items on the day pages and the plan page.</span>
+  </div>
+
+  <h2>Week 1: Foundations <span class="small" style="font-family:inherit">· 13–19 Dec</span></h2>
+  <p><a href="plan-week-01.html">Open the full week plan →</a></p>
+  <div class="daylist">
+    <div class="day today">
+      <div class="d">SUN<b>13</b></div>
+      <div class="body">
+        <div class="t">Attention Is All You Need + How LLMs generate text (KV cache)</div>
+        <div class="links"><a href="day-01-attention.html">Notes: Transformer</a><a href="day-01-kv-cache.html">Notes: Generation &amp; KV cache</a></div>
+      </div>
+    </div>
+    <div class="day"><div class="d">MON<b>14</b></div><div class="body"><div class="t">Tensors &amp; shapes in NumPy → build attention yourself</div><div class="links"><span class="soon">notes arrive on the day</span></div></div></div>
+    <div class="day"><div class="d">TUE<b>15</b></div><div class="body"><div class="t">GPT-2 end to end + sampling (greedy, temperature, top-k, top-p)</div><div class="links"><span class="soon">notes arrive on the day</span></div></div></div>
+    <div class="day"><div class="d">WED<b>16</b></div><div class="body"><div class="t">Computer organisation for inference: CPU vs GPU, memory hierarchy</div><div class="links"><span class="soon">notes arrive on the day</span></div></div></div>
+    <div class="day"><div class="d">THU<b>17</b></div><div class="body"><div class="t">Inference math: FLOPs, bytes, roofline, why decode is memory-bound</div><div class="links"><span class="soon">notes arrive on the day</span></div></div></div>
+    <div class="day"><div class="d">FRI<b>18</b></div><div class="body"><div class="t">Batching &amp; metrics: continuous batching, TTFT, TPOT, throughput</div><div class="links"><span class="soon">notes arrive on the day</span></div></div></div>
+    <div class="day"><div class="d">SAT<b>19</b></div><div class="body"><div class="t">Review + Build: add a KV cache to your NumPy GPT and measure it</div><div class="links"><span class="soon">notes arrive on the day</span></div></div></div>
+  </div>
+
+  <h2>The 3-month project: <em>mini-vLLM</em></h2>
+  <p>Each week adds a piece to one codebase, so by the end you have a small LLM serving engine you built yourself, plus these notes. That repo is your portfolio.</p>
+  <ol class="steps">
+    <li><strong>Week 1:</strong> GPT forward pass in NumPy, then a KV cache.</li>
+    <li><strong>Week 2–3:</strong> Batching, paged KV-cache memory, a request scheduler.</li>
+    <li><strong>Week 4–8:</strong> Real engines (vLLM / SGLang) on cloud GPUs, benchmarking, quantization, speculative decoding.</li>
+    <li><strong>Week 9–12:</strong> Distributed serving, routing, and an open-source contribution.</li>
+  </ol>
+  <p class="small">Later weeks are a sketch. We plan one week at a time.</p>
+</div>
+
+<script src="assets/common.js?v=6"></script>
+<script>
+  // Count every saved tick from any page.
+  function refresh() {
+    let total = 0, done = 0;
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k.startsWith('inference-school:')) { total++; if (localStorage.getItem(k) === '1') done++; }
+    }
+    document.getElementById('progtext').textContent = total ? `${done} of ${total} items done ${done === total ? '' : ''}` : 'Nothing ticked yet. Open Day 1 and start! ';
+    document.getElementById('progbar').style.width = total ? (done / total * 100) + '%' : '0';
+  }
+  refresh();
+</script>
+</body>
+</html>
