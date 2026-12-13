@@ -4,8 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Day 1 · Attention Is All You Need</title>
-<link rel="stylesheet" href="assets/style.css?v=6">
-<script src="assets/theme.js?v=6"></script>
+<link rel="stylesheet" href="assets/style.css?v=8">
+<script src="assets/theme.js?v=8"></script>
 <link rel="stylesheet" href="assets/katex/katex.min.css">
 <script src="assets/katex/katex.min.js"></script>
 <script src="assets/katex/auto-render.min.js"></script>
@@ -49,6 +49,15 @@
     <span class="emoji-float"></span>
     <h1>Attention Is All You Need</h1>
     <p>The 2017 paper by Vaswani et al. that gave us the Transformer, the engine inside GPT, Claude, Llama and almost every modern AI. We'll rebuild it from zero, slowly.</p>
+    <div class="source">
+      <div class="source-label">Source paper</div>
+      <div class="source-item">
+        <a class="source-title" href="https://arxiv.org/abs/1706.03762" target="_blank" rel="noopener">Attention Is All You Need</a>
+        <div class="source-meta">Ashish Vaswani, Noam Shazeer, Niki Parmar, Jakob Uszkoreit, Llion Jones, Aidan N. Gomez, Łukasz Kaiser, Illia Polosukhin</div>
+        <div class="source-meta">Google Brain, Google Research and University of Toronto · <b>NeurIPS 2017</b> · first posted June 2017</div>
+        <div class="source-links"><a href="https://arxiv.org/abs/1706.03762" target="_blank" rel="noopener">arxiv.org/abs/1706.03762</a><a href="https://arxiv.org/pdf/1706.03762" target="_blank" rel="noopener">PDF</a></div>
+      </div>
+    </div>
   </header>
 
   <div class="tldr">
@@ -623,10 +632,9 @@ V = np.array([[<span class="n">1</span>,<span class="n">0</span>],[<span class="
     <p>You now know what the model computes. Tonight we look at how it's <em>used</em>: the token-by-token loop, why the first token is slow and the rest are fast-ish, and the trick (the KV cache) that every inference engine on Earth relies on.</p>
     <p><a class="btn" href="day-01-kv-cache.html" style="text-decoration:none;display:inline-block">Go to Part B →</a></p>
   </div>
-  <p class="small center" style="margin-top:30px">Original paper: Vaswani et al., "Attention Is All You Need", NeurIPS 2017 · arxiv.org/abs/1706.03762</p>
 </div>
 
-<script src="assets/common.js?v=6"></script>
+<script src="assets/common.js?v=8"></script>
 <script>
 // ---------- positional encoding heatmap ----------
 (function () {

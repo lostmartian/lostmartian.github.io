@@ -4,8 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Day 1 · How LLMs Generate Text &amp; the KV Cache</title>
-<link rel="stylesheet" href="assets/style.css?v=6">
-<script src="assets/theme.js?v=6"></script>
+<link rel="stylesheet" href="assets/style.css?v=8">
+<script src="assets/theme.js?v=8"></script>
 <link rel="stylesheet" href="assets/katex/katex.min.css">
 <script src="assets/katex/katex.min.js"></script>
 <script src="assets/katex/auto-render.min.js"></script>
@@ -57,6 +57,28 @@
     <span class="emoji-float"></span>
     <h1>How LLMs Generate Text &amp; the KV Cache</h1>
     <p>This morning you learned what a Transformer computes. Tonight you learn how it's actually <em>run</em> to answer a question. This is the first real inference-engineering topic.</p>
+    <div class="source">
+      <div class="source-label">Sources</div>
+      <p class="source-note">This topic isn't from one paper. The main reference is the first one; the other two are covered in later weeks.</p>
+      <div class="source-item">
+        <a class="source-title" href="https://arxiv.org/abs/2211.05102" target="_blank" rel="noopener">Efficiently Scaling Transformer Inference</a>
+        <div class="source-meta">Reiner Pope, Sholto Douglas, Aakanksha Chowdhery, Jacob Devlin, James Bradbury, Anselm Levskaya, Jonathan Heek, Kefan Xiao, Shivani Agrawal, Jeff Dean · Google</div>
+        <div class="source-meta"><b>MLSys 2023</b> · first posted November 2022 · main reference for prefill vs decode and KV-cache memory</div>
+        <div class="source-links"><a href="https://arxiv.org/abs/2211.05102" target="_blank" rel="noopener">arxiv.org/abs/2211.05102</a><a href="https://arxiv.org/pdf/2211.05102" target="_blank" rel="noopener">PDF</a></div>
+      </div>
+      <div class="source-item">
+        <a class="source-title" href="https://arxiv.org/abs/2305.13245" target="_blank" rel="noopener">GQA: Training Generalized Multi-Query Transformer Models from Multi-Head Checkpoints</a>
+        <div class="source-meta">Joshua Ainslie, James Lee-Thorp, Michiel de Jong, Yury Zemlyanskiy, Federico Lebrón, Sumit Sanghai · Google Research</div>
+        <div class="source-meta"><b>EMNLP 2023</b> · first posted May 2023 · grouped-query attention (section 7)</div>
+        <div class="source-links"><a href="https://arxiv.org/abs/2305.13245" target="_blank" rel="noopener">arxiv.org/abs/2305.13245</a><a href="https://arxiv.org/pdf/2305.13245" target="_blank" rel="noopener">PDF</a></div>
+      </div>
+      <div class="source-item">
+        <a class="source-title" href="https://arxiv.org/abs/2309.06180" target="_blank" rel="noopener">Efficient Memory Management for Large Language Model Serving with PagedAttention</a>
+        <div class="source-meta">Woosuk Kwon, Zhuohan Li, Siyuan Zhuang, Ying Sheng, Lianmin Zheng, Cody Hao Yu, Joseph E. Gonzalez, Hao Zhang, Ion Stoica · UC Berkeley (the vLLM paper)</div>
+        <div class="source-meta"><b>SOSP 2023</b> · first posted September 2023 · KV-cache memory management (Week 2)</div>
+        <div class="source-links"><a href="https://arxiv.org/abs/2309.06180" target="_blank" rel="noopener">arxiv.org/abs/2309.06180</a><a href="https://arxiv.org/pdf/2309.06180" target="_blank" rel="noopener">PDF</a></div>
+      </div>
+    </div>
   </header>
 
   <div class="tldr">
@@ -385,7 +407,7 @@ python3 day01.py</code></pre>
   </div>
 </div>
 
-<script src="assets/common.js?v=6"></script>
+<script src="assets/common.js?v=8"></script>
 <script>
 // ---------- KV cache stepper ----------
 (function () {
