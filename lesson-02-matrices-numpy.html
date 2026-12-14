@@ -1,0 +1,756 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Lesson 2 · Vectors, Matrices and Shapes, with NumPy</title>
+<link rel="stylesheet" href="assets/style.css?v=10">
+<script src="assets/theme.js?v=10"></script>
+<link rel="stylesheet" href="assets/katex/katex.min.css">
+<script src="assets/katex/katex.min.js"></script>
+<script src="assets/katex/auto-render.min.js"></script>
+<script>
+  document.addEventListener('DOMContentLoaded', function () {
+    renderMathInElement(document.body, {
+      delimiters: [
+        { left: '$$', right: '$$', display: true },
+        { left: '\\(', right: '\\)', display: false }
+      ],
+      throwOnError: false
+    });
+  });
+</script>
+<style>
+  .slider-row { display: grid; grid-template-columns: 150px 1fr 60px; gap: 12px; align-items: center; margin: 4px 0; font-size: 15px; }
+  .slider-row output { font-family: 'JetBrains Mono', monospace; text-align: right; }
+  .readout { margin-top: 12px; padding: 12px 16px; border-radius: 8px; background: var(--subtle); font-family: 'JetBrains Mono', monospace; font-size: 14px; line-height: 1.8; }
+  .readout b { color: var(--accent); }
+  .readout .bad { color: var(--red); font-weight: 700; }
+  #dot-svg { width: 100%; max-width: 360px; display: block; margin: 8px auto; }
+  .dot-wrap { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; align-items: center; }
+  @media (max-width: 760px) { .dot-wrap { grid-template-columns: 1fr; } }
+  .mm { display: flex; align-items: center; justify-content: center; gap: 18px; flex-wrap: wrap; margin: 10px 0; }
+  .mm .op { font-size: 24px; font-weight: 700; color: var(--ink-soft); }
+  .mm table { width: auto; margin: 0; border-collapse: separate; border-spacing: 3px; }
+  .mm td { width: 52px; height: 40px; text-align: center; font-family: 'JetBrains Mono', monospace; font-size: 15px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); padding: 0; }
+  .mm .cap { text-align: center; font-size: 13px; color: var(--ink-soft); margin-top: 4px; }
+  .mm td.hl { background: var(--accent-soft); border-color: var(--accent); font-weight: 700; }
+  .mm td.res { cursor: pointer; }
+  .mm td.res:hover { border-color: var(--accent); }
+  .mm td.res.on { background: var(--accent); color: var(--paper); border-color: var(--accent); }
+  .shape-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; font-size: 15px; }
+  .shape-row input[type=text] { font-family: 'JetBrains Mono', monospace; font-size: 15px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); color: var(--ink); width: 160px; }
+  .shape-row select { font-size: 15px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); color: var(--ink); }
+  .presets { margin-top: 8px; }
+  .presets button { font-size: 13px; padding: 4px 10px; margin: 4px 6px 0 0; border: 1px solid var(--line); background: var(--paper); color: var(--ink); border-radius: 6px; cursor: pointer; }
+  .presets button:hover { border-color: var(--accent); }
+</style>
+</head>
+<body>
+<nav class="topnav">
+  <a class="brand" href="index.html">Inference School</a>
+  <span class="spacer"></span>
+  <a href="plan-week-01.html">Week 1 plan</a>
+  <a href="glossary.html">Glossary</a>
+  <a href="lesson-01-neural-networks.html">← Lesson 1</a>
+  <a href="lesson-02-matrices-numpy.html"><b>Lesson 2</b></a>
+</nav>
+
+<div class="wrap">
+  <header class="hero">
+    <span class="tag">Lesson 2 · Week 1 · Monday 14 Dec, night · ~4 hours</span>
+    <h1>Vectors, Matrices and Shapes, with NumPy</h1>
+    <p>This morning you found out that every layer is a matrix multiplication. Tonight you learn to think in matrices: what their <em>shapes</em> are, how they multiply, how a whole batch of users goes through a layer at once, and how to do all of it in a few lines of Python with NumPy. Shapes are the language every model, paper and inference engine is written in.</p>
+    <div class="source">
+      <div class="source-label">Extra watching and reading (optional, but recommended)</div>
+      <p class="source-note">These notes stand on their own. If you want a second explanation, these match tonight's topics closely.</p>
+      <div class="source-item">
+        <a class="source-title" href="https://www.youtube.com/playlist?list=PLZHQObOWTQDPD3MizzM2xVFitgF8hE_ab" target="_blank" rel="noopener">Essence of linear algebra: chapters 1, 3, 4 and 9</a>
+        <div class="source-meta">Grant Sanderson · <b>3Blue1Brown</b> (YouTube) · 2016 · about 45 minutes for these four · the best visual intuition for vectors and matrices anywhere</div>
+        <div class="source-links">
+          <a href="https://www.youtube.com/watch?v=fNk_zzaMoSs" target="_blank" rel="noopener">1. Vectors</a>
+          <a href="https://www.youtube.com/watch?v=kYB8IZa5AuE" target="_blank" rel="noopener">3. Linear transformations and matrices</a>
+          <a href="https://www.youtube.com/watch?v=XkY2DOUCWMU" target="_blank" rel="noopener">4. Matrix multiplication as composition</a>
+          <a href="https://www.youtube.com/watch?v=LyGKycYT2v0" target="_blank" rel="noopener">9. Dot products and duality</a>
+        </div>
+      </div>
+      <div class="source-item">
+        <a class="source-title" href="https://jalammar.github.io/visual-numpy/" target="_blank" rel="noopener">A Visual Intro to NumPy and Data Representation</a>
+        <div class="source-meta">Jay Alammar · blog · 2019 · pictures of every NumPy operation in sections 10–12, ending with how text and images become arrays</div>
+        <div class="source-links"><a href="https://jalammar.github.io/visual-numpy/" target="_blank" rel="noopener">jalammar.github.io/visual-numpy</a></div>
+      </div>
+      <div class="source-item">
+        <a class="source-title" href="https://numpy.org/doc/stable/user/absolute_beginners.html" target="_blank" rel="noopener">NumPy: the absolute basics for beginners</a>
+        <div class="source-meta">The NumPy project · official documentation · a reference to look things up in, not to read start to finish. The <a href="https://numpy.org/doc/stable/user/basics.broadcasting.html" target="_blank" rel="noopener">broadcasting page</a> goes with section 8.</div>
+        <div class="source-links"><a href="https://numpy.org/doc/stable/user/absolute_beginners.html" target="_blank" rel="noopener">numpy.org/doc/stable/user/absolute_beginners.html</a></div>
+      </div>
+    </div>
+  </header>
+
+  <div class="timeplan">
+    <div class="timeplan-label">Your 4 hours</div>
+    <div class="grid">
+      <div class="mini"><h4>First 2 h</h4><p>Sections 1–8, with pen and paper: vectors, the dot product, matrix multiplication, the shape rule, batches, transpose, broadcasting. (Optional: 3Blue1Brown chapters 1, 3, 4.)</p></div>
+      <div class="mini"><h4>Next 1 h 15 min</h4><p>Sections 9–13: shapes inside a real LLM, then install NumPy and type along as you rebuild Lesson 1's network.</p></div>
+      <div class="mini"><h4>Last 45 min</h4><p>The exercise (NumPy), the quiz, and the checklist.</p></div>
+    </div>
+  </div>
+
+  <div class="newwords">
+    <div class="newwords-label">New words today</div>
+    <p class="small" style="margin:0 0 10px">Every term here is explained properly below. This box is just so nothing surprises you. All of them are also in the <a href="glossary.html">glossary</a>.</p>
+    <dl>
+      <dt>Vector</dt><dd>A list of numbers, like <code>[0.9, 0.4, 0.8]</code>. It can describe one thing: a movie, a word, one user's input.</dd>
+      <dt>Matrix</dt><dd>A grid of numbers with rows and columns. A layer's weights are a matrix. So is a batch of inputs.</dd>
+      <dt>Tensor</dt><dd>The general word for "a block of numbers with any number of directions": a vector is 1-D, a matrix is 2-D, a stack of matrices is 3-D.</dd>
+      <dt>Shape</dt><dd>How big a block of numbers is in each direction, written like <code>(3, 4)</code>: 3 rows, 4 columns.</dd>
+      <dt>Axis</dt><dd>One direction of a tensor. A matrix has axis 0 (down the rows) and axis 1 (across the columns).</dd>
+      <dt>Dot product</dt><dd>Multiply two vectors pair by pair and add it all up. One number comes out. It measures how much two vectors point the same way.</dd>
+      <dt>Shape rule</dt><dd>You can multiply an (m × k) matrix by a (k × n) matrix only if the inner numbers (both k) match. The result is (m × n).</dd>
+      <dt>FLOP</dt><dd>One basic arithmetic operation (a multiply or an add) on decimal numbers. Used to count how much work a computation is.</dd>
+      <dt>Transpose</dt><dd>Flip a matrix so rows become columns. Written \(W^\top\), or <code>W.T</code> in NumPy.</dd>
+      <dt>Broadcasting</dt><dd>NumPy's rule for combining blocks of different shapes, like adding one bias vector to every row of a batch.</dd>
+      <dt>Element-wise operation</dt><dd>Doing the same thing to each number separately (or to matching pairs of numbers), like ReLU, or <code>a * b</code>.</dd>
+      <dt>NumPy</dt><dd>The standard Python library for fast math on arrays of numbers. Its loops run in compiled code, not in Python.</dd>
+      <dt>dtype</dt><dd>The number format of an array, like <code>float32</code> (4 bytes per number) or <code>float16</code> (2 bytes). It decides memory.</dd>
+    </dl>
+  </div>
+
+  <div class="toc" style="margin-top:24px">
+    <b>Map of this lesson</b>
+    <ol>
+      <li><a href="#m1">Why matrices, and why tonight</a></li>
+      <li><a href="#m2">Scalars, vectors, matrices, tensors, and shape</a></li>
+      <li><a href="#m3">The dot product: the heart of a neuron</a></li>
+      <li><a href="#m4">Matrix multiplication, properly</a></li>
+      <li><a href="#m5">The shape rule, and counting the work</a></li>
+      <li><a href="#m6">A batch is just a taller matrix</a></li>
+      <li><a href="#m7">Transpose: flipping a matrix</a></li>
+      <li><a href="#m8">Broadcasting and element-wise operations</a></li>
+      <li><a href="#m9">Shapes inside a real LLM</a></li>
+      <li><a href="#m10">Meet NumPy (and install it)</a></li>
+      <li><a href="#m11">NumPy basics you'll use every day</a></li>
+      <li><a href="#m12">Lesson 1's network in five lines</a></li>
+      <li><a href="#m13">Why NumPy is fast, and what that teaches about serving</a></li>
+      <li><a href="#m14">This lesson's exercise</a></li>
+      <li><a href="#m15">Quiz</a></li>
+    </ol>
+  </div>
+
+  <!-- ============================================================ -->
+  <h2 id="m1"><span class="num">1</span>Why matrices, and why tonight</h2>
+  <p>In Lesson 1 you computed a layer with loops: for each neuron, multiply each input by a weight and add them up. That works for 6 weights. A real LLM has billions, and runs them for every word it writes. Two things change when you go from toy to real:</p>
+  <ul>
+    <li><strong>You need a language for it.</strong> Nobody describes GPT as "loop over 768 inputs for each of 3072 neurons". They say "a (768 × 3072) matrix". Papers, model code and inference engines all talk in <em>shapes</em>. If you can read shapes, you can read a model.</li>
+    <li><strong>You need a fast tool for it.</strong> Python loops are slow. NumPy does the same math in compiled code, thousands of times faster. Real inference engines use the same idea on GPUs.</li>
+  </ul>
+  <div class="callout infer">
+    <span class="label">Inference link</span>
+    The most common questions you'll ask as an inference engineer are "what's the shape of this?", "how much memory does it take?" and "how much work is this multiplication?". By the end of tonight you can answer all three for any layer.
+  </div>
+
+  <!-- ============================================================ -->
+  <h2 id="m2"><span class="num">2</span>Scalars, vectors, matrices, tensors, and shape</h2>
+  <p>These four words just describe how many <em>directions</em> a block of numbers spreads out in:</p>
+  <figure class="figure-card">
+    <svg viewBox="0 0 800 222" xmlns="http://www.w3.org/2000/svg" font-family="Inter">
+<rect x="60" y="80" width="34" height="34" fill="#eff6ff" stroke="#2563eb" stroke-width="1.3"/>
+<text x="77.0" y="101.5" text-anchor="middle" font-size="13">7</text>
+<text x="77" y="160" text-anchor="middle" font-size="14" font-weight="700" fill="#1f2328">Scalar</text>
+<text x="77" y="180" text-anchor="middle" font-size="12" font-weight="400" fill="#57606a">one number</text>
+<text x="77" y="200" text-anchor="middle" font-size="13" font-weight="600" fill="#0f766e">shape ()</text>
+<rect x="170" y="80" width="34" height="34" fill="#eff6ff" stroke="#2563eb" stroke-width="1.3"/>
+<text x="187.0" y="101.5" text-anchor="middle" font-size="12">0.9</text>
+<rect x="204" y="80" width="34" height="34" fill="#eff6ff" stroke="#2563eb" stroke-width="1.3"/>
+<text x="221.0" y="101.5" text-anchor="middle" font-size="12">0.4</text>
+<rect x="238" y="80" width="34" height="34" fill="#eff6ff" stroke="#2563eb" stroke-width="1.3"/>
+<text x="255.0" y="101.5" text-anchor="middle" font-size="12">0.8</text>
+<rect x="272" y="80" width="34" height="34" fill="#eff6ff" stroke="#2563eb" stroke-width="1.3"/>
+<text x="289.0" y="101.5" text-anchor="middle" font-size="12">0.1</text>
+<text x="238" y="160" text-anchor="middle" font-size="14" font-weight="700" fill="#1f2328">Vector</text>
+<text x="238" y="180" text-anchor="middle" font-size="12" font-weight="400" fill="#57606a">a list of numbers</text>
+<text x="238" y="200" text-anchor="middle" font-size="13" font-weight="600" fill="#0f766e">shape (4,)</text>
+<rect x="370" y="46" width="34" height="34" fill="#f1f5f9" stroke="#475569" stroke-width="1.3"/>
+<rect x="404" y="46" width="34" height="34" fill="#f1f5f9" stroke="#475569" stroke-width="1.3"/>
+<rect x="438" y="46" width="34" height="34" fill="#f1f5f9" stroke="#475569" stroke-width="1.3"/>
+<rect x="472" y="46" width="34" height="34" fill="#f1f5f9" stroke="#475569" stroke-width="1.3"/>
+<rect x="370" y="80" width="34" height="34" fill="#f1f5f9" stroke="#475569" stroke-width="1.3"/>
+<rect x="404" y="80" width="34" height="34" fill="#f1f5f9" stroke="#475569" stroke-width="1.3"/>
+<rect x="438" y="80" width="34" height="34" fill="#f1f5f9" stroke="#475569" stroke-width="1.3"/>
+<rect x="472" y="80" width="34" height="34" fill="#f1f5f9" stroke="#475569" stroke-width="1.3"/>
+<rect x="370" y="114" width="34" height="34" fill="#f1f5f9" stroke="#475569" stroke-width="1.3"/>
+<rect x="404" y="114" width="34" height="34" fill="#f1f5f9" stroke="#475569" stroke-width="1.3"/>
+<rect x="438" y="114" width="34" height="34" fill="#f1f5f9" stroke="#475569" stroke-width="1.3"/>
+<rect x="472" y="114" width="34" height="34" fill="#f1f5f9" stroke="#475569" stroke-width="1.3"/>
+<text x="438" y="160" text-anchor="middle" font-size="14" font-weight="700" fill="#1f2328">Matrix</text>
+<text x="438" y="180" text-anchor="middle" font-size="12" font-weight="400" fill="#57606a">a grid: rows × columns</text>
+<text x="438" y="200" text-anchor="middle" font-size="13" font-weight="600" fill="#0f766e">shape (3, 4)</text>
+<rect x="600" y="30" width="34" height="34" fill="#e2e8f0" stroke="#475569" stroke-width="1.3"/>
+<rect x="634" y="30" width="34" height="34" fill="#e2e8f0" stroke="#475569" stroke-width="1.3"/>
+<rect x="668" y="30" width="34" height="34" fill="#e2e8f0" stroke="#475569" stroke-width="1.3"/>
+<rect x="702" y="30" width="34" height="34" fill="#e2e8f0" stroke="#475569" stroke-width="1.3"/>
+<rect x="600" y="64" width="34" height="34" fill="#e2e8f0" stroke="#475569" stroke-width="1.3"/>
+<rect x="634" y="64" width="34" height="34" fill="#e2e8f0" stroke="#475569" stroke-width="1.3"/>
+<rect x="668" y="64" width="34" height="34" fill="#e2e8f0" stroke="#475569" stroke-width="1.3"/>
+<rect x="702" y="64" width="34" height="34" fill="#e2e8f0" stroke="#475569" stroke-width="1.3"/>
+<rect x="600" y="98" width="34" height="34" fill="#e2e8f0" stroke="#475569" stroke-width="1.3"/>
+<rect x="634" y="98" width="34" height="34" fill="#e2e8f0" stroke="#475569" stroke-width="1.3"/>
+<rect x="668" y="98" width="34" height="34" fill="#e2e8f0" stroke="#475569" stroke-width="1.3"/>
+<rect x="702" y="98" width="34" height="34" fill="#e2e8f0" stroke="#475569" stroke-width="1.3"/>
+<rect x="616" y="46" width="34" height="34" fill="#f1f5f9" stroke="#475569" stroke-width="1.3"/>
+<rect x="650" y="46" width="34" height="34" fill="#f1f5f9" stroke="#475569" stroke-width="1.3"/>
+<rect x="684" y="46" width="34" height="34" fill="#f1f5f9" stroke="#475569" stroke-width="1.3"/>
+<rect x="718" y="46" width="34" height="34" fill="#f1f5f9" stroke="#475569" stroke-width="1.3"/>
+<rect x="616" y="80" width="34" height="34" fill="#f1f5f9" stroke="#475569" stroke-width="1.3"/>
+<rect x="650" y="80" width="34" height="34" fill="#f1f5f9" stroke="#475569" stroke-width="1.3"/>
+<rect x="684" y="80" width="34" height="34" fill="#f1f5f9" stroke="#475569" stroke-width="1.3"/>
+<rect x="718" y="80" width="34" height="34" fill="#f1f5f9" stroke="#475569" stroke-width="1.3"/>
+<rect x="616" y="114" width="34" height="34" fill="#f1f5f9" stroke="#475569" stroke-width="1.3"/>
+<rect x="650" y="114" width="34" height="34" fill="#f1f5f9" stroke="#475569" stroke-width="1.3"/>
+<rect x="684" y="114" width="34" height="34" fill="#f1f5f9" stroke="#475569" stroke-width="1.3"/>
+<rect x="718" y="114" width="34" height="34" fill="#f1f5f9" stroke="#475569" stroke-width="1.3"/>
+<text x="684" y="168" text-anchor="middle" font-size="14" font-weight="700" fill="#1f2328">Tensor (3-D)</text>
+<text x="684" y="188" text-anchor="middle" font-size="12" font-weight="400" fill="#57606a">a stack of matrices</text>
+<text x="684" y="208" text-anchor="middle" font-size="13" font-weight="600" fill="#0f766e">shape (2, 3, 4)</text>
+</svg>
+    <figcaption>The same idea with more and more directions. The <b>shape</b> lists the size in each direction.</figcaption>
+  </figure>
+  <ul>
+    <li><strong>Scalar:</strong> one number, like 7. No directions.</li>
+    <li><strong>Vector:</strong> a list of numbers. One direction. Lesson 1's movie was a vector: <code>[0.9, 0.4, 0.8]</code> (action, length, rating). Its shape is <code>(3,)</code>, meaning "3 numbers in one direction".</li>
+    <li><strong>Matrix:</strong> a grid. Two directions: rows and columns. Lesson 1's weight matrix had 3 rows and 2 columns, so its shape is <code>(3, 2)</code>. <strong>Rows always come first.</strong></li>
+    <li><strong>Tensor:</strong> the general word for any of these, and for blocks with three or more directions. A stack of 2 matrices, each (3, 4), has shape <code>(2, 3, 4)</code>.</li>
+  </ul>
+  <p>Each direction is called an <strong>axis</strong>. In a matrix, axis 0 runs down (it counts rows) and axis 1 runs across (it counts columns). The <strong>number of axes</strong> is sometimes called the number of dimensions: a matrix is "2-D".</p>
+  <div class="callout analogy">
+    <span class="label">Analogy: a spreadsheet</span>
+    A vector is one row in a spreadsheet: one movie, with a column for each property. A matrix is the whole sheet: many movies (rows), the same properties (columns). A 3-D tensor is a workbook with several sheets, all the same size. The shape just says "how many sheets, how many rows, how many columns".
+  </div>
+  <div class="callout infer">
+    <span class="label">Inference link: you'll see 3-D tensors everywhere</span>
+    Inside an LLM, the numbers flowing between layers usually have shape <strong>(batch, sequence length, hidden size)</strong>: how many users' requests, how many tokens each, and how many numbers describe each token. For example (8, 1000, 4096). When something breaks inside a model, the first thing engineers check is whether a shape is what they expected.
+  </div>
+
+  <!-- ============================================================ -->
+  <h2 id="m3"><span class="num">3</span>The dot product: the heart of a neuron</h2>
+  <p>Take two vectors of the same length. Multiply them pair by pair, then add up the results. That's the <strong>dot product</strong>:</p>
+  <div class="eq">
+    <div class="math">$$a \cdot b = a_1 b_1 + a_2 b_2 + \dots + a_n b_n$$</div>
+    <div class="plain">Line the two lists up, multiply the first numbers together, then the second numbers, and so on, and add everything up. Two lists go in, <b>one number</b> comes out.</div>
+  </div>
+  <p>You already did this in Lesson 1. A neuron's weighted sum <em>is</em> a dot product of the inputs and the weights:</p>
+  <div class="eq">
+    <div class="math">$$[1, 2, 3] \cdot [0.5,\ 0.2,\ -0.1] = 1(0.5) + 2(0.2) + 3(-0.1) = 0.6$$</div>
+    <div class="plain">The input [1, 2, 3] and the first neuron's weights give 0.6. Add the bias (0.1) and you get 0.7, the same number as in Lesson 1, section 4.</div>
+  </div>
+  <h3>What a dot product <em>means</em>: a similarity meter</h3>
+  <p>The dot product is big and positive when two vectors point the same way, near zero when they're unrelated, and negative when they point in opposite directions. Say a user's taste is the vector [action 0.9, romance 0.1]:</p>
+  <table>
+    <tr><th>Movie (action, romance)</th><th>Dot product with the user's taste</th><th>Meaning</th></tr>
+    <tr><td>Action film [0.8, 0.2]</td><td>0.9 × 0.8 + 0.1 × 0.2 = <b>0.74</b></td><td>Good match</td></tr>
+    <tr><td>Romance film [0.1, 0.9]</td><td>0.9 × 0.1 + 0.1 × 0.9 = <b>0.18</b></td><td>Poor match</td></tr>
+  </table>
+  <p>So a neuron is really asking: <em>"how much does this input look like the pattern stored in my weights?"</em></p>
+  <div class="widget">
+    <div class="wtitle">Point two arrows and watch the dot product</div>
+    <p class="small">A 2-number vector can be drawn as an arrow. Move the sliders. Same direction gives a big positive dot product, a right angle gives 0, opposite directions give a negative number.</p>
+    <div class="dot-wrap">
+      <div>
+        <div class="slider-row"><label>a (blue): x</label><input type="range" id="ax" min="-3" max="3" step="0.5" value="2"><output id="axv"></output></div>
+        <div class="slider-row"><label>a (blue): y</label><input type="range" id="ay" min="-3" max="3" step="0.5" value="1"><output id="ayv"></output></div>
+        <div class="slider-row"><label>b (orange): x</label><input type="range" id="bx" min="-3" max="3" step="0.5" value="1.5"><output id="bxv"></output></div>
+        <div class="slider-row"><label>b (orange): y</label><input type="range" id="by" min="-3" max="3" step="0.5" value="2"><output id="byv"></output></div>
+        <div class="readout" id="dot-readout"></div>
+      </div>
+      <svg id="dot-svg" viewBox="0 0 300 300" xmlns="http://www.w3.org/2000/svg" font-family="Inter" font-size="12"></svg>
+    </div>
+  </div>
+  <div class="callout infer">
+    <span class="label">Inference link: this is how attention works (Lesson 5)</span>
+    In a Transformer, every word asks "which other words are relevant to me?" It answers by taking the <strong>dot product</strong> of its own "question" vector with every other word's "label" vector. Big dot product means relevant. You'll meet this as \(QK^\top\) on Wednesday, and you'll recognise it immediately.
+  </div>
+
+  <!-- ============================================================ -->
+  <h2 id="m4"><span class="num">4</span>Matrix multiplication, properly</h2>
+  <p>Matrix multiplication is just <strong>many dot products at once</strong>. To multiply matrix \(A\) by matrix \(B\):</p>
+  <ol class="steps">
+    <li>Take a <strong>row</strong> of \(A\) and a <strong>column</strong> of \(B\).</li>
+    <li>Take their dot product. That's one number of the answer.</li>
+    <li>It goes in the answer at <em>(that row, that column)</em>.</li>
+    <li>Repeat for every row of \(A\) and every column of \(B\).</li>
+  </ol>
+  <p>Here are two inputs (two rows) going through Lesson 1's weight matrix. Click any number in the answer to see which row and column made it:</p>
+  <div class="widget">
+    <div class="wtitle">Click a number in the answer</div>
+    <div class="mm">
+      <div><table id="mmX"></table><div class="cap">X · shape (2, 3)</div></div>
+      <div class="op">@</div>
+      <div><table id="mmW"></table><div class="cap">W · shape (3, 2)</div></div>
+      <div class="op">=</div>
+      <div><table id="mmY"></table><div class="cap">X @ W · shape (2, 2)</div></div>
+    </div>
+    <div class="readout" id="mm-readout"></div>
+  </div>
+  <p>Worked out in full:</p>
+  <div class="eq">
+    <div class="math">$$\begin{bmatrix} 1 & 2 & 3 \\ 3 & 1 & 0 \end{bmatrix}
+    \begin{bmatrix} 0.5 & -1 \\ 0.2 & 0.3 \\ -0.1 & 0.4 \end{bmatrix}
+    =
+    \begin{bmatrix} 0.6 & 0.8 \\ 1.7 & -2.7 \end{bmatrix}$$</div>
+    <div class="plain">Top-left: row 1 of X with column 1 of W: 1×0.5 + 2×0.2 + 3×(−0.1) = 0.6. Top-right: row 1 with column 2: 1×(−1) + 2×0.3 + 3×0.4 = 0.8. Bottom-left: row 2 with column 1: 3×0.5 + 1×0.2 + 0×(−0.1) = 1.7. Bottom-right: row 2 with column 2: 3×(−1) + 1×0.3 + 0×0.4 = −2.7.</div>
+  </div>
+  <p>Notice the top row of the answer, [0.6, 0.8], is exactly what you got in Lesson 1 for the single input [1, 2, 3]. Adding a second row to X just added a second row to the answer. Nothing else changed. Keep that in mind for section 6.</p>
+  <p>In Python (and in NumPy, and in most papers' code) matrix multiplication is written with the <code>@</code> symbol: <code>X @ W</code>.</p>
+  <div class="callout warn">
+    <span class="label">Order matters</span>
+    With ordinary numbers, 3 × 5 = 5 × 3. With matrices, \(A @ B\) and \(B @ A\) are usually different, and often one of them isn't even allowed (next section). Always say which one is on the left.
+  </div>
+
+  <!-- ============================================================ -->
+  <h2 id="m5"><span class="num">5</span>The shape rule, and counting the work</h2>
+  <p>A dot product needs two lists of the <em>same length</em>. In \(A @ B\), each row of \(A\) gets dotted with each column of \(B\), so <strong>a row of A must be as long as a column of B</strong>. That gives the one rule you'll use more than any other:</p>
+  <div class="eq">
+    <div class="math">$$\underbrace{(m \times \color{#0f766e}{k})}_{A}\ @\ \underbrace{(\color{#0f766e}{k} \times n)}_{B}\ \longrightarrow\ (m \times n)$$</div>
+    <div class="plain">Write the two shapes next to each other. The two <b>inner</b> numbers must be equal (both k). They "cancel out", and the answer's shape is the two <b>outer</b> numbers: m rows (one per row of A) and n columns (one per column of B).</div>
+  </div>
+  <table>
+    <tr><th>A</th><th>B</th><th>A @ B</th><th>Why</th></tr>
+    <tr><td>(2, 3)</td><td>(3, 2)</td><td>(2, 2)</td><td>Inner 3 = 3. Outer gives 2 × 2.</td></tr>
+    <tr><td>(1, 768)</td><td>(768, 3072)</td><td>(1, 3072)</td><td>One token's 768 numbers become 3072 numbers.</td></tr>
+    <tr><td>(64, 768)</td><td>(768, 3072)</td><td>(64, 3072)</td><td>64 tokens at once. Same weights.</td></tr>
+    <tr><td>(2, 3)</td><td>(2, 3)</td><td><b>Error</b></td><td>Inner 3 ≠ 2. A row of A has 3 numbers, a column of B has 2.</td></tr>
+  </table>
+  <h3>How much work is a matrix multiplication?</h3>
+  <p>The answer has \(m \times n\) numbers. Each one is a dot product of length \(k\): that's \(k\) multiplications and about \(k\) additions. A <strong>FLOP</strong> (floating-point operation) is one multiply or one add on decimal numbers. So:</p>
+  <div class="eq">
+    <div class="math">$$\text{FLOPs for } (m \times k) @ (k \times n) \;\approx\; 2 \times m \times k \times n$$</div>
+    <div class="plain">Multiply the three sizes together, then double it (one multiply and one add for each pair). One token through a (768 × 3072) layer: 2 × 1 × 768 × 3072 ≈ <b>4.7 million FLOPs</b>.</div>
+  </div>
+  <div class="callout infer">
+    <span class="label">Inference link: your first compute estimate</span>
+    Notice that 768 × 3072 is also the number of weights in that matrix. So for one token, a layer costs about <strong>2 FLOPs per weight</strong>. That gives a famous rule of thumb: <em>generating one token with a model of P parameters costs about 2 × P FLOPs</em>. GPT-2 small (124M parameters) needs about 250 million FLOPs per token; an 8B model about 16 billion. Lesson 10 turns this into "how many tokens per second can a GPU produce".
+  </div>
+
+  <!-- ============================================================ -->
+  <h2 id="m6"><span class="num">6</span>A batch is just a taller matrix</h2>
+  <p>In Lesson 1 you learned that a <strong>batch</strong> means running several inputs together. Now you can see what that looks like: <strong>stack the inputs as rows of one matrix</strong>. Each row is one user's input.</p>
+  <figure class="figure-card">
+    <svg viewBox="0 0 800 236" xmlns="http://www.w3.org/2000/svg" font-family="Inter">
+<rect x="170" y="70" width="34" height="34" fill="#eff6ff" stroke="#2563eb" stroke-width="1.3"/>
+<text x="187.0" y="91.5" text-anchor="middle" font-size="13">1</text>
+<rect x="204" y="70" width="34" height="34" fill="#eff6ff" stroke="#2563eb" stroke-width="1.3"/>
+<text x="221.0" y="91.5" text-anchor="middle" font-size="13">2</text>
+<rect x="238" y="70" width="34" height="34" fill="#eff6ff" stroke="#2563eb" stroke-width="1.3"/>
+<text x="255.0" y="91.5" text-anchor="middle" font-size="13">3</text>
+<rect x="170" y="104" width="34" height="34" fill="#eff6ff" stroke="#2563eb" stroke-width="1.3"/>
+<text x="187.0" y="125.5" text-anchor="middle" font-size="13">3</text>
+<rect x="204" y="104" width="34" height="34" fill="#eff6ff" stroke="#2563eb" stroke-width="1.3"/>
+<text x="221.0" y="125.5" text-anchor="middle" font-size="13">1</text>
+<rect x="238" y="104" width="34" height="34" fill="#eff6ff" stroke="#2563eb" stroke-width="1.3"/>
+<text x="255.0" y="125.5" text-anchor="middle" font-size="13">0</text>
+<text x="160" y="92" text-anchor="end" font-size="13" font-weight="600" fill="#2563eb">user A →</text>
+<text x="160" y="126" text-anchor="end" font-size="13" font-weight="600" fill="#2563eb">user B →</text>
+<text x="221" y="50" text-anchor="middle" font-size="14" font-weight="700" fill="#1f2328">X: the batch</text>
+<text x="221" y="190" text-anchor="middle" font-size="13" font-weight="600" fill="#0f766e">shape (2, 3)</text>
+<text x="298" y="112" text-anchor="middle" font-size="22" font-weight="700" fill="#1f2328">@</text>
+<rect x="330" y="53" width="34" height="34" fill="#fff7ed" stroke="#ea580c" stroke-width="1.3"/>
+<text x="347.0" y="74.5" text-anchor="middle" font-size="13">0.5</text>
+<rect x="364" y="53" width="34" height="34" fill="#fff7ed" stroke="#ea580c" stroke-width="1.3"/>
+<text x="381.0" y="74.5" text-anchor="middle" font-size="13">−1</text>
+<rect x="330" y="87" width="34" height="34" fill="#fff7ed" stroke="#ea580c" stroke-width="1.3"/>
+<text x="347.0" y="108.5" text-anchor="middle" font-size="13">0.2</text>
+<rect x="364" y="87" width="34" height="34" fill="#fff7ed" stroke="#ea580c" stroke-width="1.3"/>
+<text x="381.0" y="108.5" text-anchor="middle" font-size="13">0.3</text>
+<rect x="330" y="121" width="34" height="34" fill="#fff7ed" stroke="#ea580c" stroke-width="1.3"/>
+<text x="347.0" y="142.5" text-anchor="middle" font-size="13">−0.1</text>
+<rect x="364" y="121" width="34" height="34" fill="#fff7ed" stroke="#ea580c" stroke-width="1.3"/>
+<text x="381.0" y="142.5" text-anchor="middle" font-size="13">0.4</text>
+<text x="364" y="36" text-anchor="middle" font-size="14" font-weight="700" fill="#1f2328">W: the weights</text>
+<text x="364" y="190" text-anchor="middle" font-size="13" font-weight="600" fill="#0f766e">shape (3, 2)</text>
+<text x="426" y="112" text-anchor="middle" font-size="22" font-weight="700" fill="#1f2328">=</text>
+<rect x="458" y="70" width="34" height="34" fill="#f0fdf4" stroke="#16a34a" stroke-width="1.3"/>
+<text x="475.0" y="91.5" text-anchor="middle" font-size="13">0.6</text>
+<rect x="492" y="70" width="34" height="34" fill="#f0fdf4" stroke="#16a34a" stroke-width="1.3"/>
+<text x="509.0" y="91.5" text-anchor="middle" font-size="13">0.8</text>
+<rect x="458" y="104" width="34" height="34" fill="#f0fdf4" stroke="#16a34a" stroke-width="1.3"/>
+<text x="475.0" y="125.5" text-anchor="middle" font-size="13">1.7</text>
+<rect x="492" y="104" width="34" height="34" fill="#f0fdf4" stroke="#16a34a" stroke-width="1.3"/>
+<text x="509.0" y="125.5" text-anchor="middle" font-size="13">−2.7</text>
+<text x="492" y="50" text-anchor="middle" font-size="14" font-weight="700" fill="#1f2328">X @ W</text>
+<text x="492" y="190" text-anchor="middle" font-size="13" font-weight="600" fill="#0f766e">shape (2, 2)</text>
+<text x="540" y="92" text-anchor="start" font-size="13" font-weight="600" fill="#16a34a">← user A's answer</text>
+<text x="540" y="126" text-anchor="start" font-size="13" font-weight="600" fill="#16a34a">← user B's answer</text>
+<text x="400" y="222" text-anchor="middle" font-size="13" font-weight="400" fill="#57606a">W is read from memory once and used for both users. With 64 users, X gets 64 rows; W stays the same size.</text>
+</svg>
+    <figcaption>Two users, one weight matrix, one multiplication. Each row of the answer belongs to one user, and the rows never mix.</figcaption>
+  </figure>
+  <div class="eq">
+    <div class="math">$$\underbrace{(B \times d_{in})}_{\text{batch of inputs}}\ @\ \underbrace{(d_{in} \times d_{out})}_{\text{weights}}\ \longrightarrow\ \underbrace{(B \times d_{out})}_{\text{batch of outputs}}$$</div>
+    <div class="plain">B is the batch size (how many inputs). d<sub>in</sub> is how many numbers each input has, d<sub>out</sub> how many each output has. The weights don't depend on B at all. Make the batch bigger and only the number of rows grows.</div>
+  </div>
+  <div class="callout idea">
+    <span class="label">Key idea</span>
+    The weight matrix is the same size whether you serve 1 user or 64. With 1 user, the computer reads all of W from memory to do one row of math. With 64 users it reads W <em>once</em> and does 64 rows of math with it. Reading memory is usually the slow part, so the bigger batch is almost free.
+  </div>
+  <div class="callout infer">
+    <span class="label">Inference link: why batching is the biggest lever on cost</span>
+    When an LLM writes its answer, each step processes just <strong>one new token per user</strong>, so with one user every layer is a (1 × d) @ (d × d) multiply: the whole weight matrix is read for a tiny amount of math. That's why serving one user at a time wastes the GPU, and why engines like vLLM work so hard to pack many users into each step. You'll put real numbers on this in Lesson 10, and build the batching yourself in Week 2.
+  </div>
+
+  <!-- ============================================================ -->
+  <h2 id="m7"><span class="num">7</span>Transpose: flipping a matrix</h2>
+  <p>The <strong>transpose</strong> of a matrix flips it along its diagonal: row 1 becomes column 1, row 2 becomes column 2, and so on. A (2 × 3) matrix becomes (3 × 2). It's written \(A^\top\) ("A transpose"), and <code>A.T</code> in NumPy.</p>
+  <div class="eq">
+    <div class="math">$$A = \begin{bmatrix} 1 & 2 & 3 \\ 4 & 5 & 6 \end{bmatrix} \qquad A^\top = \begin{bmatrix} 1 & 4 \\ 2 & 5 \\ 3 & 6 \end{bmatrix}$$</div>
+    <div class="plain">The first row [1, 2, 3] became the first column. The shape went from (2, 3) to (3, 2). No numbers changed, only where they sit.</div>
+  </div>
+  <p><strong>Why you need it:</strong> to make shapes line up. Suppose you have 4 words, each described by a vector of 8 numbers, stored as \(Q\) with shape (4, 8), and another set \(K\), also (4, 8). You want the dot product of <em>every</em> row of Q with <em>every</em> row of K. \(Q @ K\) is (4, 8) @ (4, 8): inner 8 ≠ 4, error. Flip K first:</p>
+  <div class="eq">
+    <div class="math">$$Q\,K^\top:\quad (4 \times 8)\ @\ (8 \times 4) \longrightarrow (4 \times 4)$$</div>
+    <div class="plain">Now the inner numbers match. The answer is a 4 × 4 grid: the number in row i, column j is the dot product of word i's vector in Q with word j's vector in K. A similarity score for every pair of words, in one multiplication.</div>
+  </div>
+  <div class="callout infer">
+    <span class="label">Inference link</span>
+    That (4 × 4) grid is exactly the "attention scores" matrix in Lesson 5. For a prompt of n tokens it's (n × n), so doubling the prompt makes it 4 times bigger. That single fact is behind a lot of the long-context engineering you'll meet later.
+  </div>
+
+  <!-- ============================================================ -->
+  <h2 id="m8"><span class="num">8</span>Broadcasting and element-wise operations</h2>
+  <h3>Element-wise operations</h3>
+  <p>Not everything is a matrix multiplication. An <strong>element-wise</strong> operation does the same thing to each number on its own, or to matching pairs of numbers in two same-shaped blocks:</p>
+  <ul>
+    <li><strong>ReLU</strong> on a matrix: turn every negative number into 0, one by one.</li>
+    <li><strong>Adding</strong> two (2 × 2) matrices: add the top-left numbers together, the top-right numbers together, and so on.</li>
+    <li><strong>Multiplying element-wise</strong>: <code>A * B</code> multiplies matching pairs. That is <em>not</em> matrix multiplication.</li>
+  </ul>
+  <div class="callout warn">
+    <span class="label">The most common beginner bug</span>
+    In NumPy, <code>*</code> is element-wise and <code>@</code> is matrix multiplication. <code>[[1, 2], [3, 4]] * [[1, 2], [3, 4]]</code> gives [[1, 4], [9, 16]]. With <code>@</code> it gives [[7, 10], [15, 22]]. If your network gives strange numbers, check which one you used.
+  </div>
+  <h3>Broadcasting: adding a bias to a whole batch</h3>
+  <p>After \(X @ W\) you add the bias. But \(X @ W\) is (2 × 2) and the bias \(b\) is just a vector of shape (2,). Every row needs the <em>same</em> bias added. Instead of making you copy \(b\) into every row, NumPy <strong>broadcasts</strong> it: it stretches \(b\) across the rows for you.</p>
+  <div class="eq">
+    <div class="math">$$\begin{bmatrix} 0.6 & 0.8 \\ 1.7 & -2.7 \end{bmatrix} + \begin{bmatrix} 0.1 & -0.2 \end{bmatrix} = \begin{bmatrix} 0.7 & 0.6 \\ 1.8 & -2.9 \end{bmatrix}$$</div>
+    <div class="plain">The bias row [0.1, −0.2] is added to <b>each</b> row. Row 1 becomes [0.7, 0.6] (Lesson 1's answer again), row 2 becomes [1.8, −2.9].</div>
+  </div>
+  <p>The rule NumPy uses to decide if two shapes can be combined:</p>
+  <ol class="steps">
+    <li>Line the shapes up <strong>from the right</strong>. If one is shorter, pretend it has extra 1s on the left.</li>
+    <li>Compare each pair of sizes. They must be <strong>equal</strong>, or one of them must be <strong>1</strong> (a 1 gets stretched to match).</li>
+    <li>If any pair fails, it's an error.</li>
+  </ol>
+  <table>
+    <tr><th>A</th><th>B</th><th>Result</th><th>Why</th></tr>
+    <tr><td>(2, 2)</td><td>(2,)</td><td>(2, 2)</td><td>Line up from the right: 2 = 2. B is treated as (1, 2), and the 1 stretches.</td></tr>
+    <tr><td>(64, 3072)</td><td>(3072,)</td><td>(64, 3072)</td><td>The same bias for all 64 rows. This is every layer's "+ b".</td></tr>
+    <tr><td>(4, 3)</td><td>(4, 1)</td><td>(4, 3)</td><td>3 vs 1: stretch. 4 = 4. One number per row, copied across.</td></tr>
+    <tr><td>(4, 3)</td><td>(4,)</td><td><b>Error</b></td><td>From the right: 3 vs 4. Not equal, neither is 1.</td></tr>
+  </table>
+  <div class="callout analogy">
+    <span class="label">Analogy: a price change in a spreadsheet</span>
+    You have a sheet of 1,000 products (rows) with prices in 3 countries (columns), and you want to add a different shipping fee per country. You don't type the three fees into all 1,000 rows. You write them once and say "apply to every row". That's broadcasting.
+  </div>
+
+  <!-- ============================================================ -->
+  <h2 id="m9"><span class="num">9</span>Shapes inside a real LLM</h2>
+  <p>Here's what you've learned, applied to GPT-2 small, the model you'll run yourself on Thursday. It describes each token with <strong>768 numbers</strong> (its "hidden size"), has <strong>12 layers</strong>, and knows <strong>50,257</strong> different tokens. Inside each layer is a feed-forward block that goes 768 → 3072 → 768.</p>
+  <table>
+    <tr><th>Thing</th><th>Shape</th><th>What it means</th></tr>
+    <tr><td>Token table (embeddings)</td><td>(50257, 768)</td><td>One row of 768 numbers for each token it knows (Lesson 3)</td></tr>
+    <tr><td>Activations for a batch</td><td>(B, T, 768)</td><td>B requests, T tokens each, 768 numbers per token</td></tr>
+    <tr><td>Feed-forward weights, part 1</td><td>(768, 3072)</td><td>Expands each token from 768 to 3072 numbers</td></tr>
+    <tr><td>Feed-forward weights, part 2</td><td>(3072, 768)</td><td>Shrinks it back to 768</td></tr>
+    <tr><td>Attention scores (one head)</td><td>(B, T, T)</td><td>A score for every pair of tokens (Lesson 5)</td></tr>
+  </table>
+  <p>A 3-D tensor times a matrix works by applying the shape rule to the <strong>last two axes</strong> and keeping the axes in front:</p>
+  <div class="eq">
+    <div class="math">$$(B, T, 768)\ @\ (768, 3072) \longrightarrow (B, T, 3072)$$</div>
+    <div class="plain">Think of it as B × T separate rows of 768 numbers, each multiplied by the same weight matrix. The batch and token axes just come along for the ride.</div>
+  </div>
+  <p>Parameter count for one feed-forward block: 768 × 3072 + 3072 (biases) + 3072 × 768 + 768 (biases) = <strong>4,722,432</strong>. Twelve layers of that is about 57 million, nearly half of GPT-2's 124 million parameters.</p>
+  <div class="widget">
+    <div class="wtitle">Shape checker</div>
+    <p class="small">Type two shapes (numbers separated by commas), pick an operation, and see the result shape, or why it fails. For <code>@</code> it also counts FLOPs. Try the presets, then make up your own.</p>
+    <div class="shape-row">
+      <input type="text" id="sa" value="64, 768" aria-label="Shape of A">
+      <select id="sop" aria-label="Operation"><option value="@">@ (matrix multiply)</option><option value="+">+ (element-wise, with broadcasting)</option></select>
+      <input type="text" id="sb" value="768, 3072" aria-label="Shape of B">
+    </div>
+    <div class="presets">
+      <button type="button" data-p="2,3|@|3,2">Section 4</button>
+      <button type="button" data-p="2,3|@|2,3">Mismatch</button>
+      <button type="button" data-p="4,8|@|8,4">Q Kᵀ</button>
+      <button type="button" data-p="8,1000,768|@|768,3072">GPT-2 batch</button>
+      <button type="button" data-p="64,3072|+|3072">Add a bias</button>
+      <button type="button" data-p="4,3|+|4">Broadcast error</button>
+    </div>
+    <div class="readout" id="shape-readout"></div>
+  </div>
+
+  <!-- ============================================================ -->
+  <h2 id="m10"><span class="num">10</span>Meet NumPy, and install it</h2>
+  <p><strong>NumPy</strong> is the standard Python library for working with arrays of numbers. An <em>array</em> is NumPy's word for a tensor: a block of numbers with a shape. Everything from sections 2–9 is one short line in NumPy.</p>
+  <p>You'll install it into a small private environment just for this course, so nothing touches the rest of your Mac. The tool for that, <code>uv</code>, is already installed. Open Terminal and run:</p>
+<pre><code><span class="c"># go to the course folder</span>
+cd ~/Desktop/client_projects/notes/inference
+
+<span class="c"># make a private Python environment in a folder called .venv</span>
+uv venv .venv
+
+<span class="c"># switch this terminal to use it (do this in every new terminal window)</span>
+source .venv/bin/activate
+
+<span class="c"># install NumPy into it (about 30 MB)</span>
+uv pip install numpy
+
+<span class="c"># check it worked: prints a version number like 2.x</span>
+python -c "import numpy; print(numpy.__version__)"</code></pre>
+  <p>When the environment is active, your prompt starts with <code>(.venv)</code>. If you open a new terminal later and get "No module named numpy", you just forgot the <code>source</code> line. To remove everything later, delete the <code>.venv</code> folder.</p>
+
+  <!-- ============================================================ -->
+  <h2 id="m11"><span class="num">11</span>NumPy basics you'll use every day</h2>
+  <p>Start Python by typing <code>python</code> in the activated terminal, and type these in one by one. Predict each answer before pressing Enter.</p>
+<pre><code><span class="kw">import</span> numpy <span class="kw">as</span> np                 <span class="c"># everyone calls it np</span>
+
+x = np.array([<span class="n">1</span>, <span class="n">2</span>, <span class="n">3</span>])            <span class="c"># a vector</span>
+x.shape                            <span class="c"># (3,)</span>
+
+W = np.array([[ <span class="n">0.5</span>, <span class="n">-1.0</span>],
+              [ <span class="n">0.2</span>,  <span class="n">0.3</span>],
+              [<span class="n">-0.1</span>,  <span class="n">0.4</span>]])       <span class="c"># a matrix: a list of rows</span>
+W.shape                            <span class="c"># (3, 2)</span>
+
+x @ W                              <span class="c"># array([0.6, 0.8])   dot products, section 4</span>
+W.T.shape                          <span class="c"># (2, 3)              transpose, section 7</span>
+
+x * <span class="n">10</span>                             <span class="c"># array([10, 20, 30]) element-wise</span>
+np.maximum(<span class="n">0</span>, np.array([<span class="n">-2</span>, <span class="n">3</span>]))   <span class="c"># array([0, 3])       that's ReLU</span></code></pre>
+  <p>A few more you'll need constantly:</p>
+<pre><code>W[<span class="n">0</span>]                         <span class="c"># first row: array([ 0.5, -1. ])</span>
+W[:, <span class="n">1</span>]                      <span class="c"># second column (":" means "all rows"): array([-1. ,  0.3,  0.4])</span>
+W[<span class="n">1</span>, <span class="n">0</span>]                      <span class="c"># row 1, column 0 (counting from 0): 0.2</span>
+
+np.zeros((<span class="n">2</span>, <span class="n">3</span>))             <span class="c"># a (2, 3) matrix full of 0s</span>
+np.random.randn(<span class="n">4</span>, <span class="n">8</span>)        <span class="c"># a (4, 8) matrix of random numbers</span>
+np.arange(<span class="n">6</span>).reshape(<span class="n">2</span>, <span class="n">3</span>)   <span class="c"># [0..5] rearranged into 2 rows of 3</span>
+
+M = np.array([[<span class="n">1</span>, <span class="n">2</span>, <span class="n">3</span>], [<span class="n">4</span>, <span class="n">5</span>, <span class="n">6</span>]])
+M.sum()                      <span class="c"># 21: everything</span>
+M.sum(axis=<span class="n">0</span>)                <span class="c"># array([5, 7, 9]): add DOWN the rows, shape (3,)</span>
+M.sum(axis=<span class="n">1</span>)                <span class="c"># array([ 6, 15]):  add ACROSS each row, shape (2,)</span></code></pre>
+  <div class="callout idea">
+    <span class="label">How to remember axis</span>
+    <code>axis=0</code> means "squash axis 0". M has shape (2, 3); summing over axis 0 squashes the 2 and leaves shape (3,). Summing over axis 1 squashes the 3 and leaves (2,). <strong>The axis you name is the one that disappears.</strong> You'll use this in Lesson 3, where softmax adds up across each row.
+  </div>
+
+  <!-- ============================================================ -->
+  <h2 id="m12"><span class="num">12</span>Lesson 1's network in five lines</h2>
+  <p>In Lesson 1 the forward pass needed nested loops. Here's the same two-layer network in NumPy, running a whole batch of two inputs at once:</p>
+<pre><code><span class="kw">import</span> numpy <span class="kw">as</span> np
+
+W1 = np.array([[<span class="n">0.5</span>, <span class="n">-1.0</span>], [<span class="n">0.2</span>, <span class="n">0.3</span>], [<span class="n">-0.1</span>, <span class="n">0.4</span>]])   <span class="c"># (3, 2)</span>
+b1 = np.array([<span class="n">0.1</span>, <span class="n">-0.2</span>])                              <span class="c"># (2,)</span>
+W2 = np.array([[<span class="n">2.0</span>], [<span class="n">1.0</span>]])                           <span class="c"># (2, 1)</span>
+b2 = np.array([<span class="n">-1.0</span>])                                   <span class="c"># (1,)</span>
+
+<span class="kw">def</span> forward(X):
+    H = np.maximum(<span class="n">0</span>, X @ W1 + b1)                      <span class="c"># layer 1: (B, 3) @ (3, 2) + (2,) -> (B, 2), then ReLU</span>
+    <span class="kw">return</span> H @ W2 + b2                                  <span class="c"># layer 2: (B, 2) @ (2, 1) + (1,) -> (B, 1)</span>
+
+X = np.array([[<span class="n">1</span>, <span class="n">2</span>, <span class="n">3</span>],
+              [<span class="n">3</span>, <span class="n">1</span>, <span class="n">0</span>]])                               <span class="c"># a batch of 2 inputs: (2, 3)</span>
+print(forward(X))                                       <span class="c"># [[1. ]  [2.6]]</span></code></pre>
+  <p>Trace the shapes through it, line by line, the way an engineer would:</p>
+  <table>
+    <tr><th>Step</th><th>Shapes</th><th>Values</th></tr>
+    <tr><td>X @ W1</td><td>(2, 3) @ (3, 2) → (2, 2)</td><td>[[0.6, 0.8], [1.7, −2.7]]</td></tr>
+    <tr><td>+ b1 (broadcast)</td><td>(2, 2) + (2,) → (2, 2)</td><td>[[0.7, 0.6], [1.8, −2.9]]</td></tr>
+    <tr><td>ReLU</td><td>(2, 2) → (2, 2)</td><td>[[0.7, 0.6], [1.8, 0]]</td></tr>
+    <tr><td>H @ W2 + b2</td><td>(2, 2) @ (2, 1) + (1,) → (2, 1)</td><td>[[1.0], [2.6]]</td></tr>
+  </table>
+  <p>The first row gives 1.0, the same answer as your Lesson 1 exercise. The second user got 2.6, in the same multiplication, at no extra effort for you. That's the whole point.</p>
+  <div class="callout analogy">
+    <span class="label">Analogy: a recipe vs a kitchen</span>
+    The loops in Lesson 1 were like cooking one meal by reading the recipe step by step. NumPy is like handing the whole order to a professional kitchen: you say <em>what</em> you want ("this matrix times that one"), and it figures out the fastest way to do it.
+  </div>
+
+  <!-- ============================================================ -->
+  <h2 id="m13"><span class="num">13</span>Why NumPy is fast, and what that teaches about serving</h2>
+  <p>On this Mac, multiplying two (200 × 200) matrices took about <strong>0.8 seconds</strong> with plain Python loops and about <strong>0.2 milliseconds</strong> with NumPy: <strong>thousands of times faster</strong> for the same 16 million FLOPs. Three reasons:</p>
+  <ol class="steps">
+    <li><strong>No Python overhead per number.</strong> Each step of a Python loop carries extra bookkeeping (what type is this? where is it stored?). NumPy runs its loops in compiled code that skips all that.</li>
+    <li><strong>Numbers packed together.</strong> A NumPy array stores its numbers side by side in memory, all in one format. The processor can stream through them very efficiently.</li>
+    <li><strong>Doing many at once.</strong> Matrix multiplication is handed to a highly tuned math library that uses the processor's ability to do several multiply-adds in a single step, on several cores.</li>
+  </ol>
+  <h3>dtype: how many bytes each number takes</h3>
+  <p>Every array has a <strong>dtype</strong>, its number format. It decides how many bytes each number uses, which decides memory:</p>
+<pre><code>W = np.zeros((<span class="n">768</span>, <span class="n">3072</span>))     <span class="c"># default dtype is float64: 8 bytes per number</span>
+W.nbytes                      <span class="c"># 18874368  (about 18.9 MB)</span>
+W.astype(np.float16).nbytes   <span class="c"># 4718592   (about 4.7 MB): 2 bytes per number</span></code></pre>
+  <p>Same shape, a quarter of the memory. This is Lesson 1's formula (memory = parameters × bytes per parameter) in action. Lesson 9 explains the different formats and what you give up by using fewer bytes.</p>
+  <div class="callout infer">
+    <span class="label">Inference link: overhead is a real enemy</span>
+    The lesson of NumPy carries straight over to GPUs: <strong>do big chunks of work in one call</strong>, and keep slow bookkeeping out of the inner loop. Real inference engines fight exactly this. Python code that decides what to run next can leave a fast GPU sitting idle, so engines batch work into big matrix multiplications and use tricks to cut the per-step overhead. You'll meet those tricks in later weeks; the instinct starts here.
+  </div>
+
+  <!-- ============================================================ -->
+  <h2 id="m14"><span class="num">14</span>This lesson's exercise</h2>
+  <p>Open <code>exercises/lesson02/lesson02.py</code>. It needs NumPy, so activate the environment from section 10 first. Fill in the <code>TODO</code>s, then run:</p>
+<pre><code>cd ~/Desktop/client_projects/notes/inference
+source .venv/bin/activate
+cd exercises/lesson02
+python lesson02.py</code></pre>
+  <p>It prints PASS, FAIL or TODO for each part. When you're done, tell Claude <strong>"check lesson 2"</strong>, and it will read your code, run it and give you feedback.</p>
+  <div class="grid">
+    <div class="mini"><h4>Part 1 · Shape rule</h4><p>Write a function that predicts the shape of A @ B, or says it's impossible. Plain Python, no NumPy.</p></div>
+    <div class="mini"><h4>Part 2 · FLOPs</h4><p>Count the work in a matrix multiplication, then for GPT-2's feed-forward block.</p></div>
+    <div class="mini"><h4>Part 3 · Broadcasting</h4><p>Write the broadcasting rule yourself, and check it against NumPy.</p></div>
+    <div class="mini"><h4>Part 4 · NumPy network</h4><p>Rebuild Lesson 1's network for a batch, and get [[1.0], [2.6]].</p></div>
+    <div class="mini"><h4>Part 5 · Speed race</h4><p>Python loops vs NumPy on the same multiplication. See the gap on your own Mac.</p></div>
+    <div class="mini"><h4>Part 6 · Explain</h4><p>Why batching makes inference cheaper, explained with shapes, as if to an interviewer.</p></div>
+  </div>
+
+  <!-- ============================================================ -->
+  <h2 id="m15"><span class="num">15</span>Quiz: say the answer out loud first</h2>
+  <div class="quiz">
+    <details><summary>A batch of 32 inputs, each with 768 numbers. What shape is the batch matrix?</summary><div class="ans">(32, 768): one row per input, rows first.</div></details>
+    <details><summary>What is the shape of (8, 512) @ (512, 2048)? And of (8, 512) @ (2048, 512)?</summary><div class="ans">The first is (8, 2048): inner 512s match, outer numbers remain. The second is an error: inner 512 ≠ 2048. Transposing the second matrix fixes it: (8, 512) @ (512, 2048).</div></details>
+    <details><summary>What does a dot product tell you, intuitively?</summary><div class="ans">How much two vectors point the same way. Big positive means similar, around zero means unrelated, negative means opposite. A neuron uses it to ask "how much does this input match my weights?"</div></details>
+    <details><summary>About how many FLOPs is (1, 4096) @ (4096, 4096)?</summary><div class="ans">2 × 1 × 4096 × 4096 ≈ 33.5 million FLOPs. That's about 2 FLOPs per weight, for one token.</div></details>
+    <details><summary>Why does putting 64 users in one batch make inference cheaper than serving them one at a time?</summary><div class="ans">The weight matrix is the same size either way. A batch of 64 reads it from memory once and does 64 rows of math with it, instead of reading it 64 times. Reading weights is usually the slow part, so the batch is nearly free.</div></details>
+    <details><summary>What is broadcasting? Why does (4, 3) + (3,) work but (4, 3) + (4,) fail?</summary><div class="ans">Broadcasting stretches a smaller block across a bigger one so they can be combined, like one bias added to every row. Shapes are compared from the right: 3 vs 3 matches (the missing axis counts as 1 and stretches). In the second case 3 vs 4 don't match and neither is 1, so it fails.</div></details>
+    <details><summary>In NumPy, what's the difference between A * B and A @ B?</summary><div class="ans">A * B is element-wise: it multiplies matching pairs, and needs the same (or broadcastable) shapes. A @ B is matrix multiplication: rows dotted with columns, using the shape rule.</div></details>
+    <details><summary>M has shape (2, 3). What shape is M.sum(axis=0)? M.sum(axis=1)?</summary><div class="ans">(3,) and (2,). The axis you name is the one that disappears.</div></details>
+    <details><summary>What shape is (B, T, 768) @ (768, 3072)?</summary><div class="ans">(B, T, 3072). The shape rule applies to the last two axes; the batch axis comes along unchanged.</div></details>
+    <details><summary>Why is NumPy so much faster than Python loops?</summary><div class="ans">It runs its loops in compiled code without per-number Python bookkeeping, stores numbers packed together in one format, and hands matrix multiplication to a tuned library that does many multiply-adds at once.</div></details>
+    <details><summary>How much memory does a (768, 3072) weight matrix take in float32? In float16?</summary><div class="ans">768 × 3072 = 2,359,296 numbers. Times 4 bytes ≈ 9.4 MB in float32; times 2 bytes ≈ 4.7 MB in float16.</div></details>
+    <details><summary>When an LLM writes its answer for a single user, each layer becomes a (1 × d) @ (d × d) multiply. Why is that wasteful?</summary><div class="ans">The whole d × d weight matrix must be read from memory to do just one row of math: very little work per byte read. The chip spends most of its time waiting for memory, not computing. Batching more users fixes this.</div></details>
+  </div>
+
+  <h3>Lesson 2 done when you can…</h3>
+  <ul class="checklist">
+    <li><label><input type="checkbox" data-key="w1l2-1"><span>Compute a dot product and a small matrix multiplication on paper</span></label></li>
+    <li><label><input type="checkbox" data-key="w1l2-2"><span>Predict the shape of any matrix multiplication, or say why it's impossible</span></label></li>
+    <li><label><input type="checkbox" data-key="w1l2-3"><span>Count the FLOPs of a matrix multiplication, and explain "2 FLOPs per parameter per token"</span></label></li>
+    <li><label><input type="checkbox" data-key="w1l2-4"><span>Explain why a batch is a taller matrix and why that makes inference cheaper</span></label></li>
+    <li><label><input type="checkbox" data-key="w1l2-5"><span>Explain transpose and broadcasting, and the difference between * and @</span></label></li>
+    <li><label><input type="checkbox" data-key="w1l2-6"><span>Finish <code>exercises/lesson02/lesson02.py</code> (all passing) and ask Claude to check it</span></label></li>
+  </ul>
+
+  <div class="nextbox">
+    <h3>Next (Tuesday morning): Lesson 3 · Words as numbers</h3>
+    <p>A network only understands numbers. Tomorrow you learn how a sentence becomes a matrix: tokens, embeddings (the (50257, 768) table above), softmax for turning scores into probabilities, and what people mean by an encoder and a decoder.</p>
+  </div>
+</div>
+
+<script src="assets/common.js?v=10"></script>
+<script>
+// ---------- dot product ----------
+(function () {
+  const ids = ['ax', 'ay', 'bx', 'by'];
+  const el = Object.fromEntries(ids.map(i => [i, document.getElementById(i)]));
+  const svg = document.getElementById('dot-svg');
+  const S = 300, C = 150, U = 40;
+  function arrow(x, y, color, id) {
+    const X = C + x * U, Y = C - y * U;
+    return `<defs><marker id="${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="${color}"/></marker></defs>` +
+      `<line x1="${C}" y1="${C}" x2="${X}" y2="${Y}" stroke="${color}" stroke-width="3.5" marker-end="url(#${id})"/>`;
+  }
+  function render() {
+    const v = Object.fromEntries(ids.map(i => [i, parseFloat(el[i].value)]));
+    ids.forEach(i => document.getElementById(i + 'v').textContent = v[i].toFixed(1));
+    let g = '';
+    for (let t = -3; t <= 3; t++) {
+      g += `<line x1="${C + t * U}" y1="20" x2="${C + t * U}" y2="${S - 20}" stroke="var(--line)" stroke-width="1"/>`;
+      g += `<line x1="20" y1="${C + t * U}" x2="${S - 20}" y2="${C + t * U}" stroke="var(--line)" stroke-width="1"/>`;
+    }
+    g += `<line x1="20" y1="${C}" x2="${S - 20}" y2="${C}" stroke="var(--ink-soft)" stroke-width="1.2"/>`;
+    g += `<line x1="${C}" y1="20" x2="${C}" y2="${S - 20}" stroke="var(--ink-soft)" stroke-width="1.2"/>`;
+    g += arrow(v.ax, v.ay, 'var(--blue)', 'da') + arrow(v.bx, v.by, 'var(--orange)', 'db');
+    svg.innerHTML = g;
+    const dot = v.ax * v.bx + v.ay * v.by;
+    const la = Math.hypot(v.ax, v.ay), lb = Math.hypot(v.bx, v.by);
+    let msg;
+    if (la === 0 || lb === 0) msg = 'One arrow has zero length, so the dot product is 0.';
+    else {
+      const cos = dot / (la * lb);
+      if (cos > 0.9) msg = 'Pointing almost the same way: big positive.';
+      else if (cos > 0.2) msg = 'Roughly the same direction: positive.';
+      else if (cos > -0.2) msg = 'Close to a right angle: near zero, unrelated.';
+      else if (cos > -0.9) msg = 'Roughly opposite: negative.';
+      else msg = 'Pointing in opposite directions: big negative.';
+    }
+    document.getElementById('dot-readout').innerHTML =
+      `a · b = (${v.ax.toFixed(1)})(${v.bx.toFixed(1)}) + (${v.ay.toFixed(1)})(${v.by.toFixed(1)}) = <b>${dot.toFixed(2)}</b><br>${msg}`;
+  }
+  ids.forEach(i => el[i].addEventListener('input', render));
+  render();
+})();
+
+// ---------- matrix multiplication explorer ----------
+(function () {
+  const X = [[1, 2, 3], [3, 1, 0]];
+  const W = [[0.5, -1], [0.2, 0.3], [-0.1, 0.4]];
+  const fmt = (n) => (Math.round(n * 100) / 100).toString().replace('-', '−');
+  const Y = X.map(r => W[0].map((_, j) => r.reduce((s, x, k) => s + x * W[k][j], 0)));
+  const tX = document.getElementById('mmX'), tW = document.getElementById('mmW'), tY = document.getElementById('mmY');
+  const build = (t, M, cls) => { t.innerHTML = M.map((r, i) => '<tr>' + r.map((x, j) => `<td class="${cls}" data-i="${i}" data-j="${j}">${fmt(x)}</td>`).join('') + '</tr>').join(''); };
+  build(tX, X, ''); build(tW, W, ''); build(tY, Y, 'res');
+  function select(i, j) {
+    document.querySelectorAll('.mm td').forEach(td => td.classList.remove('hl', 'on'));
+    tX.querySelectorAll(`td[data-i="${i}"]`).forEach(td => td.classList.add('hl'));
+    tW.querySelectorAll(`td[data-j="${j}"]`).forEach(td => td.classList.add('hl'));
+    tY.querySelector(`td[data-i="${i}"][data-j="${j}"]`).classList.add('on');
+    const terms = X[i].map((x, k) => `${fmt(x)}×(${fmt(W[k][j])})`).join(' + ');
+    document.getElementById('mm-readout').innerHTML =
+      `Row ${i + 1} of X · column ${j + 1} of W = ${terms} = <b>${fmt(Y[i][j])}</b><br>` +
+      `This number goes in row ${i + 1}, column ${j + 1} of the answer.`;
+  }
+  tY.addEventListener('click', e => { const td = e.target.closest('td'); if (td) select(+td.dataset.i, +td.dataset.j); });
+  select(0, 0);
+})();
+
+// ---------- shape checker ----------
+(function () {
+  const a = document.getElementById('sa'), b = document.getElementById('sb'), op = document.getElementById('sop');
+  const out = document.getElementById('shape-readout');
+  const parse = (s) => s.split(',').map(t => t.trim()).filter(t => t !== '').map(Number);
+  const show = (sh) => '(' + sh.join(', ') + (sh.length === 1 ? ',' : '') + ')';
+  const big = (n) => n >= 1e9 ? (n / 1e9).toFixed(2) + ' billion' : n >= 1e6 ? (n / 1e6).toFixed(2) + ' million' : n.toLocaleString();
+  function broadcast(A, B) {
+    const n = Math.max(A.length, B.length), res = [];
+    for (let i = 1; i <= n; i++) {
+      const x = A.length - i >= 0 ? A[A.length - i] : 1, y = B.length - i >= 0 ? B[B.length - i] : 1;
+      if (x === y || x === 1 || y === 1) res.unshift(Math.max(x, y));
+      else return { err: `Comparing from the right, position ${i}: ${x} vs ${y}. They aren't equal and neither is 1.` };
+    }
+    return { shape: res };
+  }
+  function render() {
+    const A = parse(a.value), B = parse(b.value);
+    if (!A.length || !B.length || A.concat(B).some(x => !Number.isInteger(x) || x < 1)) { out.innerHTML = '<span class="bad">Type shapes as whole numbers separated by commas, like 64, 768</span>'; return; }
+    if (op.value === '+') {
+      const r = broadcast(A, B);
+      out.innerHTML = r.err ? `${show(A)} + ${show(B)} → <span class="bad">Error.</span> ${r.err}`
+        : `${show(A)} + ${show(B)} → <b>${show(r.shape)}</b><br>Element-wise: ${r.shape.reduce((p, x) => p * x, 1).toLocaleString()} additions.`;
+      return;
+    }
+    if (A.length < 2 || B.length < 2) { out.innerHTML = '<span class="bad">For @, give each shape at least two numbers (rows, columns). Write a single input as (1, n).</span>'; return; }
+    const m = A[A.length - 2], k = A[A.length - 1], k2 = B[B.length - 2], n = B[B.length - 1];
+    if (k !== k2) { out.innerHTML = `${show(A)} @ ${show(B)} → <span class="bad">Error.</span> Inner sizes don't match: a row of A has ${k} numbers, a column of B has ${k2}.`; return; }
+    const lead = broadcast(A.slice(0, -2), B.slice(0, -2));
+    if (lead.err) { out.innerHTML = `<span class="bad">Error in the leading axes.</span> ${lead.err}`; return; }
+    const res = lead.shape.concat([m, n]);
+    const rows = lead.shape.reduce((p, x) => p * x, 1) * m;
+    const flops = 2 * rows * k * n;
+    out.innerHTML = `${show(A)} @ ${show(B)} → <b>${show(res)}</b><br>Inner ${k} = ${k2}, so it works. ${rows.toLocaleString()} row(s) × ${n.toLocaleString()} column(s), each a dot product of length ${k.toLocaleString()}.<br>Work: 2 × ${rows.toLocaleString()} × ${k.toLocaleString()} × ${n.toLocaleString()} ≈ <b>${big(flops)} FLOPs</b>`;
+  }
+  [a, b].forEach(x => x.addEventListener('input', render)); op.addEventListener('change', render);
+  document.querySelectorAll('.presets button').forEach(btn => btn.addEventListener('click', () => {
+    const [x, o, y] = btn.dataset.p.split('|'); a.value = x.split(',').join(', '); op.value = o; b.value = y.split(',').join(', '); render();
+  }));
+  render();
+})();
+</script>
+</body>
+</html>

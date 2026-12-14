@@ -46,17 +46,25 @@
       <dt>Autoregressive</dt>
       <dd>Generating one piece at a time and feeding each new piece back in as input for the next. LLMs write text this way, one token at a time.<span class="glinks">Learn it: <a href="lesson-06-kv-cache.html#b2">Lesson 6 §2</a></span></dd>
     </div>
+    <div class="gterm" data-search="axis one direction of a tensor. in a matrix, axis 0 runs down the rows and axis 1 across the columns. in numpy, sum(axis=0) makes axis 0 disappear.">
+      <dt>Axis</dt>
+      <dd>One direction of a tensor. In a matrix, axis 0 runs down the rows and axis 1 across the columns. In NumPy, sum(axis=0) makes axis 0 disappear.<span class="glinks">Learn it: <a href="lesson-02-matrices-numpy.html#m2">Lesson 2 §2</a> · <a href="lesson-02-matrices-numpy.html#m11">Lesson 2 §11</a></span></dd>
+    </div>
     <div class="gterm" data-search="backpropagation the efficient way to compute every parameter&#x27;s gradient: after the forward pass and the loss, walk backwards through the layers with the chain rule.">
       <dt>Backpropagation</dt>
       <dd>The efficient way to compute every parameter&#x27;s gradient: after the forward pass and the loss, walk backwards through the layers with the chain rule.<span class="glinks">Learn it: <a href="lesson-01-neural-networks.html#n10">Lesson 1 §10</a></span></dd>
     </div>
     <div class="gterm" data-search="batch several inputs processed together in one forward pass, sharing the same weights. the weights are read once for the whole batch, which makes each input cheaper.">
       <dt>Batch</dt>
-      <dd>Several inputs processed together in one forward pass, sharing the same weights. The weights are read once for the whole batch, which makes each input cheaper.<span class="glinks">Learn it: <a href="lesson-01-neural-networks.html#n7">Lesson 1 §7</a></span></dd>
+      <dd>Several inputs processed together in one forward pass, sharing the same weights. The weights are read once for the whole batch, which makes each input cheaper.<span class="glinks">Learn it: <a href="lesson-01-neural-networks.html#n7">Lesson 1 §7</a> · <a href="lesson-02-matrices-numpy.html#m6">Lesson 2 §6</a></span></dd>
     </div>
     <div class="gterm" data-search="bias an extra number added to a neuron&#x27;s weighted sum, setting its starting point. a type of parameter.">
       <dt>Bias</dt>
       <dd>An extra number added to a neuron&#x27;s weighted sum, setting its starting point. A type of parameter.<span class="glinks">Learn it: <a href="lesson-01-neural-networks.html#n2">Lesson 1 §2</a></span></dd>
+    </div>
+    <div class="gterm" data-search="broadcasting numpy&#x27;s rule for combining different shapes: line them up from the right; each pair must be equal or 1, and 1s stretch. how one bias gets added to every row of a batch.">
+      <dt>Broadcasting</dt>
+      <dd>NumPy&#x27;s rule for combining different shapes: line them up from the right; each pair must be equal or 1, and 1s stretch. How one bias gets added to every row of a batch.<span class="glinks">Learn it: <a href="lesson-02-matrices-numpy.html#m8">Lesson 2 §8</a></span></dd>
     </div>
     <div class="gterm" data-search="causal mask a rule that stops each token from looking at tokens that come after it. implemented by setting those attention scores to −∞ before softmax.">
       <dt>Causal mask</dt>
@@ -78,6 +86,18 @@
       <dt>Decoder</dt>
       <dd>The part of a model that produces output, usually one piece at a time, from what it has been given so far. GPT-style LLMs are decoder-only. Taught properly in Lesson 3.<span class="glinks">Learn it: <a href="lesson-05-attention.html#s2">Lesson 5 §2</a> · <a href="lesson-05-attention.html#s11">Lesson 5 §11</a></span></dd>
     </div>
+    <div class="gterm" data-search="dot product multiply two equal-length vectors pair by pair and add it all up. measures how much they point the same way. a neuron&#x27;s weighted sum is a dot product.">
+      <dt>Dot product</dt>
+      <dd>Multiply two equal-length vectors pair by pair and add it all up. Measures how much they point the same way. A neuron&#x27;s weighted sum is a dot product.<span class="glinks">Learn it: <a href="lesson-02-matrices-numpy.html#m3">Lesson 2 §3</a></span></dd>
+    </div>
+    <div class="gterm" data-search="dtype the number format of an array, such as float32 (4 bytes) or float16 (2 bytes). decides memory: bytes = number of values x bytes per value.">
+      <dt>dtype</dt>
+      <dd>The number format of an array, such as float32 (4 bytes) or float16 (2 bytes). Decides memory: bytes = number of values x bytes per value.<span class="glinks">Learn it: <a href="lesson-02-matrices-numpy.html#m13">Lesson 2 §13</a></span></dd>
+    </div>
+    <div class="gterm" data-search="element-wise operation the same operation applied to each number separately, or to matching pairs, like relu or a * b. not the same as matrix multiplication (a @ b).">
+      <dt>Element-wise operation</dt>
+      <dd>The same operation applied to each number separately, or to matching pairs, like ReLU or A * B. Not the same as matrix multiplication (A @ B).<span class="glinks">Learn it: <a href="lesson-02-matrices-numpy.html#m8">Lesson 2 §8</a></span></dd>
+    </div>
     <div class="gterm" data-search="embedding a list of numbers (a vector) that represents a token. looked up from a big learned table. similar meanings end up with similar vectors. taught properly in lesson 3.">
       <dt>Embedding</dt>
       <dd>A list of numbers (a vector) that represents a token. Looked up from a big learned table. Similar meanings end up with similar vectors. Taught properly in Lesson 3.<span class="glinks">Learn it: <a href="lesson-05-attention.html#s3">Lesson 5 §3</a></span></dd>
@@ -89,6 +109,10 @@
     <div class="gterm" data-search="feed-forward network (ffn) the small two-layer neural network applied to each token separately inside every transformer block. holds most of the model&#x27;s parameters.">
       <dt>Feed-forward network (FFN)</dt>
       <dd>The small two-layer neural network applied to each token separately inside every Transformer block. Holds most of the model&#x27;s parameters.<span class="glinks">Learn it: <a href="lesson-05-attention.html#s12">Lesson 5 §12</a></span></dd>
+    </div>
+    <div class="gterm" data-search="flop one floating-point operation: a multiply or an add on decimal numbers. an (m x k) @ (k x n) matmul costs about 2mkn flops; one token through a model of p parameters costs about 2p.">
+      <dt>FLOP</dt>
+      <dd>One floating-point operation: a multiply or an add on decimal numbers. An (m x k) @ (k x n) matmul costs about 2mkn FLOPs; one token through a model of P parameters costs about 2P.<span class="glinks">Learn it: <a href="lesson-02-matrices-numpy.html#m5">Lesson 2 §5</a></span></dd>
     </div>
     <div class="gterm" data-search="forward pass running inputs through every layer, in order, to get an output. inference consists only of forward passes.">
       <dt>Forward pass</dt>
@@ -142,9 +166,13 @@
       <dt>Loss</dt>
       <dd>One number measuring how wrong the network&#x27;s output is. Training tries to make it small.<span class="glinks">Learn it: <a href="lesson-01-neural-networks.html#n8">Lesson 1 §8</a></span></dd>
     </div>
-    <div class="gterm" data-search="matrix multiplication (matmul) multiplying grids of numbers by the row-times-column rule. every layer is one, and it&#x27;s the bulk of all inference work. taught properly in lesson 2.">
+    <div class="gterm" data-search="matrix a grid of numbers with rows and columns. shape (rows, columns), rows first. a layer&#x27;s weights are a matrix; so is a batch of inputs.">
+      <dt>Matrix</dt>
+      <dd>A grid of numbers with rows and columns. Shape (rows, columns), rows first. A layer&#x27;s weights are a matrix; so is a batch of inputs.<span class="glinks">Learn it: <a href="lesson-02-matrices-numpy.html#m2">Lesson 2 §2</a></span></dd>
+    </div>
+    <div class="gterm" data-search="matrix multiplication (matmul) multiplying grids of numbers by the row-times-column rule. every layer is one, and it&#x27;s the bulk of all inference work. written a @ b in python.">
       <dt>Matrix multiplication (matmul)</dt>
-      <dd>Multiplying grids of numbers by the row-times-column rule. Every layer is one, and it&#x27;s the bulk of all inference work. Taught properly in Lesson 2.<span class="glinks">Learn it: <a href="lesson-01-neural-networks.html#n4">Lesson 1 §4</a></span></dd>
+      <dd>Multiplying grids of numbers by the row-times-column rule. Every layer is one, and it&#x27;s the bulk of all inference work. Written A @ B in Python.<span class="glinks">Learn it: <a href="lesson-01-neural-networks.html#n4">Lesson 1 §4</a> · <a href="lesson-02-matrices-numpy.html#m4">Lesson 2 §4</a></span></dd>
     </div>
     <div class="gterm" data-search="memory-bound limited by how fast numbers can be moved from memory, not by the math. decode is memory-bound.">
       <dt>Memory-bound</dt>
@@ -161,6 +189,10 @@
     <div class="gterm" data-search="neuron the smallest unit: multiply each input by a weight, add them up with a bias, apply an activation function.">
       <dt>Neuron</dt>
       <dd>The smallest unit: multiply each input by a weight, add them up with a bias, apply an activation function.<span class="glinks">Learn it: <a href="lesson-01-neural-networks.html#n2">Lesson 1 §2</a></span></dd>
+    </div>
+    <div class="gterm" data-search="numpy the standard python library for fast math on arrays. runs its loops in compiled code, often thousands of times faster than python loops.">
+      <dt>NumPy</dt>
+      <dd>The standard Python library for fast math on arrays. Runs its loops in compiled code, often thousands of times faster than Python loops.<span class="glinks">Learn it: <a href="lesson-02-matrices-numpy.html#m10">Lesson 2 §10</a> · <a href="lesson-02-matrices-numpy.html#m13">Lesson 2 §13</a></span></dd>
     </div>
     <div class="gterm" data-search="parameters all the adjustable numbers in a network (weights and biases). their count sets the model&#x27;s size: &quot;8b&quot; means 8 billion. memory for weights = parameters × bytes per parameter.">
       <dt>Parameters</dt>
@@ -190,6 +222,14 @@
       <dt>RNN (recurrent neural network)</dt>
       <dd>A network that reads a sequence one item at a time, updating a hidden state. Slow (sequential) and forgetful over long distances.<span class="glinks">Learn it: <a href="lesson-05-attention.html#s1">Lesson 5 §1</a></span></dd>
     </div>
+    <div class="gterm" data-search="shape the size of a tensor along each axis, like (3, 4) for 3 rows and 4 columns. checking shapes is the first step of debugging any model.">
+      <dt>Shape</dt>
+      <dd>The size of a tensor along each axis, like (3, 4) for 3 rows and 4 columns. Checking shapes is the first step of debugging any model.<span class="glinks">Learn it: <a href="lesson-02-matrices-numpy.html#m2">Lesson 2 §2</a> · <a href="lesson-02-matrices-numpy.html#m5">Lesson 2 §5</a></span></dd>
+    </div>
+    <div class="gterm" data-search="shape rule (m x k) @ (k x n) gives (m x n). the inner sizes must match; the outer sizes give the result.">
+      <dt>Shape rule</dt>
+      <dd>(m x k) @ (k x n) gives (m x n). The inner sizes must match; the outer sizes give the result.<span class="glinks">Learn it: <a href="lesson-02-matrices-numpy.html#m5">Lesson 2 §5</a></span></dd>
+    </div>
     <div class="gterm" data-search="sigmoid activation function 1 / (1 + e^(−z)) that squashes any number into the range 0 to 1.">
       <dt>Sigmoid</dt>
       <dd>Activation function 1 / (1 + e^(−z)) that squashes any number into the range 0 to 1.<span class="glinks">Learn it: <a href="lesson-01-neural-networks.html#n3">Lesson 1 §3</a></span></dd>
@@ -197,6 +237,10 @@
     <div class="gterm" data-search="softmax turns a list of scores into positive weights that add up to 1, giving bigger scores a much bigger share. taught properly in lesson 3.">
       <dt>Softmax</dt>
       <dd>Turns a list of scores into positive weights that add up to 1, giving bigger scores a much bigger share. Taught properly in Lesson 3.<span class="glinks">Learn it: <a href="lesson-05-attention.html#s6">Lesson 5 §6</a></span></dd>
+    </div>
+    <div class="gterm" data-search="tensor the general word for a block of numbers with any number of axes: a vector is 1-d, a matrix 2-d, a stack of matrices 3-d. llm activations are usually (batch, tokens, hidden size).">
+      <dt>Tensor</dt>
+      <dd>The general word for a block of numbers with any number of axes: a vector is 1-D, a matrix 2-D, a stack of matrices 3-D. LLM activations are usually (batch, tokens, hidden size).<span class="glinks">Learn it: <a href="lesson-02-matrices-numpy.html#m2">Lesson 2 §2</a></span></dd>
     </div>
     <div class="gterm" data-search="token a chunk of text (a word or part of a word) that the model treats as one unit, with its own id. taught properly in lesson 3.">
       <dt>Token</dt>
@@ -210,6 +254,10 @@
       <dt>Transformer</dt>
       <dd>The architecture from Attention Is All You Need: layers of attention and feed-forward networks with residuals and normalisation. Every modern LLM is one.<span class="glinks">Learn it: <a href="lesson-05-attention.html">Lesson 5</a></span></dd>
     </div>
+    <div class="gterm" data-search="transpose flip a matrix so rows become columns: (2, 3) becomes (3, 2). written a with a t on top, or a.t in numpy. used to make shapes line up, as in q k-transpose.">
+      <dt>Transpose</dt>
+      <dd>Flip a matrix so rows become columns: (2, 3) becomes (3, 2). Written A with a T on top, or A.T in NumPy. Used to make shapes line up, as in Q K-transpose.<span class="glinks">Learn it: <a href="lesson-02-matrices-numpy.html#m7">Lesson 2 §7</a></span></dd>
+    </div>
     <div class="gterm" data-search="ttft and tpot time to first token (mostly prefill) and time per output token (each decode step). the two main latency numbers in llm serving.">
       <dt>TTFT and TPOT</dt>
       <dd>Time to first token (mostly prefill) and time per output token (each decode step). The two main latency numbers in LLM serving.<span class="glinks">Learn it: <a href="lesson-06-kv-cache.html#b6">Lesson 6 §6</a></span></dd>
@@ -217,6 +265,10 @@
     <div class="gterm" data-search="vanishing gradient when a gradient shrinks towards zero as it passes back through many steps or layers, so early parts can&#x27;t learn. a key weakness of rnns.">
       <dt>Vanishing gradient</dt>
       <dd>When a gradient shrinks towards zero as it passes back through many steps or layers, so early parts can&#x27;t learn. A key weakness of RNNs.<span class="glinks">Learn it: <a href="lesson-05-attention.html#s1">Lesson 5 §1</a></span></dd>
+    </div>
+    <div class="gterm" data-search="vector a list of numbers, like [0.9, 0.4, 0.8]. describes one thing: a movie, a token, one user&#x27;s input. shape (n,).">
+      <dt>Vector</dt>
+      <dd>A list of numbers, like [0.9, 0.4, 0.8]. Describes one thing: a movie, a token, one user&#x27;s input. Shape (n,).<span class="glinks">Learn it: <a href="lesson-02-matrices-numpy.html#m2">Lesson 2 §2</a></span></dd>
     </div>
     <div class="gterm" data-search="weight a number that says how much one input matters to one neuron. a type of parameter.">
       <dt>Weight</dt>

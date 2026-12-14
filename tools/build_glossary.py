@@ -3,6 +3,7 @@ Usage (from the repo root): python3 tools/build_glossary.py glossary.html"""
 import html, sys
 
 D1 = "lesson-01-neural-networks.html"
+D2 = "lesson-02-matrices-numpy.html"
 D5 = "lesson-05-attention.html"
 D6 = "lesson-06-kv-cache.html"
 
@@ -12,7 +13,7 @@ TERMS = [
     ("Attention", "A way for each word to look at every other word and pull in information from the relevant ones, using a weighted average. The core idea of the Transformer.", [("Lesson 5 §5–6", D5 + "#s5")]),
     ("Autoregressive", "Generating one piece at a time and feeding each new piece back in as input for the next. LLMs write text this way, one token at a time.", [("Lesson 6 §2", D6 + "#b2")]),
     ("Backpropagation", "The efficient way to compute every parameter's gradient: after the forward pass and the loss, walk backwards through the layers with the chain rule.", [("Lesson 1 §10", D1 + "#n10")]),
-    ("Batch", "Several inputs processed together in one forward pass, sharing the same weights. The weights are read once for the whole batch, which makes each input cheaper.", [("Lesson 1 §7", D1 + "#n7")]),
+    ("Batch", "Several inputs processed together in one forward pass, sharing the same weights. The weights are read once for the whole batch, which makes each input cheaper.", [("Lesson 1 §7", D1 + "#n7"), ("Lesson 2 §6", D2 + "#m6")]),
     ("Bias", "An extra number added to a neuron's weighted sum, setting its starting point. A type of parameter.", [("Lesson 1 §2", D1 + "#n2")]),
     ("Causal mask", "A rule that stops each token from looking at tokens that come after it. Implemented by setting those attention scores to −∞ before softmax.", [("Lesson 5 §10", D5 + "#s10")]),
     ("Compute-bound", "Limited by how fast the chip can do math. Prefill is compute-bound.", [("Lesson 6 §6", D6 + "#b6")]),
@@ -35,7 +36,7 @@ TERMS = [
     ("Learning rate", "How big each gradient-descent step is. Too big and training overshoots or diverges; too small and it crawls.", [("Lesson 1 §9", D1 + "#n9")]),
     ("Logits", "The raw output scores of a model, one per possible token, before softmax turns them into probabilities.", [("Lesson 5 §14", D5 + "#s14")]),
     ("Loss", "One number measuring how wrong the network's output is. Training tries to make it small.", [("Lesson 1 §8", D1 + "#n8")]),
-    ("Matrix multiplication (matmul)", "Multiplying grids of numbers by the row-times-column rule. Every layer is one, and it's the bulk of all inference work. Taught properly in Lesson 2.", [("Lesson 1 §4", D1 + "#n4")]),
+    ("Matrix multiplication (matmul)", "Multiplying grids of numbers by the row-times-column rule. Every layer is one, and it's the bulk of all inference work. Written A @ B in Python.", [("Lesson 1 §4", D1 + "#n4"), ("Lesson 2 §4", D2 + "#m4")]),
     ("Memory-bound", "Limited by how fast numbers can be moved from memory, not by the math. Decode is memory-bound.", [("Lesson 6 §6", D6 + "#b6")]),
     ("Multi-head attention", "Running several smaller attentions in parallel, each free to focus on a different kind of relationship, then combining them.", [("Lesson 5 §9", D5 + "#s9")]),
     ("Neural network", "A function with many adjustable numbers (parameters) that turns input numbers into output numbers through layers of multiply, add and bend.", [("Lesson 1 §1", D1 + "#n1")]),
@@ -55,6 +56,19 @@ TERMS = [
     ("Transformer", "The architecture from Attention Is All You Need: layers of attention and feed-forward networks with residuals and normalisation. Every modern LLM is one.", [("Lesson 5", D5)]),
     ("Vanishing gradient", "When a gradient shrinks towards zero as it passes back through many steps or layers, so early parts can't learn. A key weakness of RNNs.", [("Lesson 5 §1", D5 + "#s1")]),
     ("Weight", "A number that says how much one input matters to one neuron. A type of parameter.", [("Lesson 1 §2", D1 + "#n2")]),
+    ("Vector", "A list of numbers, like [0.9, 0.4, 0.8]. Describes one thing: a movie, a token, one user's input. Shape (n,).", [("Lesson 2 §2", D2 + "#m2")]),
+    ("Matrix", "A grid of numbers with rows and columns. Shape (rows, columns), rows first. A layer's weights are a matrix; so is a batch of inputs.", [("Lesson 2 §2", D2 + "#m2")]),
+    ("Tensor", "The general word for a block of numbers with any number of axes: a vector is 1-D, a matrix 2-D, a stack of matrices 3-D. LLM activations are usually (batch, tokens, hidden size).", [("Lesson 2 §2", D2 + "#m2")]),
+    ("Shape", "The size of a tensor along each axis, like (3, 4) for 3 rows and 4 columns. Checking shapes is the first step of debugging any model.", [("Lesson 2 §2", D2 + "#m2"), ("Lesson 2 §5", D2 + "#m5")]),
+    ("Axis", "One direction of a tensor. In a matrix, axis 0 runs down the rows and axis 1 across the columns. In NumPy, sum(axis=0) makes axis 0 disappear.", [("Lesson 2 §2", D2 + "#m2"), ("Lesson 2 §11", D2 + "#m11")]),
+    ("Dot product", "Multiply two equal-length vectors pair by pair and add it all up. Measures how much they point the same way. A neuron's weighted sum is a dot product.", [("Lesson 2 §3", D2 + "#m3")]),
+    ("Shape rule", "(m x k) @ (k x n) gives (m x n). The inner sizes must match; the outer sizes give the result.", [("Lesson 2 §5", D2 + "#m5")]),
+    ("FLOP", "One floating-point operation: a multiply or an add on decimal numbers. An (m x k) @ (k x n) matmul costs about 2mkn FLOPs; one token through a model of P parameters costs about 2P.", [("Lesson 2 §5", D2 + "#m5")]),
+    ("Transpose", "Flip a matrix so rows become columns: (2, 3) becomes (3, 2). Written A with a T on top, or A.T in NumPy. Used to make shapes line up, as in Q K-transpose.", [("Lesson 2 §7", D2 + "#m7")]),
+    ("Broadcasting", "NumPy's rule for combining different shapes: line them up from the right; each pair must be equal or 1, and 1s stretch. How one bias gets added to every row of a batch.", [("Lesson 2 §8", D2 + "#m8")]),
+    ("Element-wise operation", "The same operation applied to each number separately, or to matching pairs, like ReLU or A * B. Not the same as matrix multiplication (A @ B).", [("Lesson 2 §8", D2 + "#m8")]),
+    ("NumPy", "The standard Python library for fast math on arrays. Runs its loops in compiled code, often thousands of times faster than Python loops.", [("Lesson 2 §10", D2 + "#m10"), ("Lesson 2 §13", D2 + "#m13")]),
+    ("dtype", "The number format of an array, such as float32 (4 bytes) or float16 (2 bytes). Decides memory: bytes = number of values x bytes per value.", [("Lesson 2 §13", D2 + "#m13")]),
 ]
 
 TERMS.sort(key=lambda t: t[0].lower())
