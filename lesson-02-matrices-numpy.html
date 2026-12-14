@@ -44,6 +44,11 @@
   .presets { margin-top: 8px; }
   .presets button { font-size: 13px; padding: 4px 10px; margin: 4px 6px 0 0; border: 1px solid var(--line); background: var(--paper); color: var(--ink); border-radius: 6px; cursor: pointer; }
   .presets button:hover { border-color: var(--accent); }
+  .presets button.sel { border-color: var(--accent); background: var(--accent-soft); font-weight: 600; }
+  .mm td.ghost { opacity: 0.45; border-style: dashed; }
+  .mm td.out { background: var(--accent-soft); border-color: var(--accent-line); font-weight: 700; }
+  .mm td.win { background: var(--accent); color: var(--paper); border-color: var(--accent); font-weight: 700; }
+  .mm td.blank { border: none; background: none; }
 </style>
 </head>
 <body>
@@ -59,7 +64,7 @@
 
 <div class="wrap">
   <header class="hero">
-    <span class="tag">Lesson 2 · Week 1 · Monday 14 Dec, night · ~4 hours</span>
+    <span class="tag">Lesson 2 · Week 1 · Monday 14 Dec, night · ~4 h 45 min</span>
     <h1>Vectors, Matrices and Shapes, with NumPy</h1>
     <p>This morning you found out that every layer is a matrix multiplication. Tonight you learn to think in matrices: what their <em>shapes</em> are, how they multiply, how a whole batch of users goes through a layer at once, and how to do all of it in a few lines of Python with NumPy. Shapes are the language every model, paper and inference engine is written in.</p>
     <div class="source">
@@ -77,7 +82,7 @@
       </div>
       <div class="source-item">
         <a class="source-title" href="https://jalammar.github.io/visual-numpy/" target="_blank" rel="noopener">A Visual Intro to NumPy and Data Representation</a>
-        <div class="source-meta">Jay Alammar · blog · 2019 · pictures of every NumPy operation in sections 10–12, ending with how text and images become arrays</div>
+        <div class="source-meta">Jay Alammar · blog · 2019 · pictures of every NumPy operation in sections 10–14, ending with how text and images become arrays</div>
         <div class="source-links"><a href="https://jalammar.github.io/visual-numpy/" target="_blank" rel="noopener">jalammar.github.io/visual-numpy</a></div>
       </div>
       <div class="source-item">
@@ -89,10 +94,10 @@
   </header>
 
   <div class="timeplan">
-    <div class="timeplan-label">Your 4 hours</div>
+    <div class="timeplan-label">Your 4 h 45 min</div>
     <div class="grid">
-      <div class="mini"><h4>First 2 h</h4><p>Sections 1–8, with pen and paper: vectors, the dot product, matrix multiplication, the shape rule, batches, transpose, broadcasting. (Optional: 3Blue1Brown chapters 1, 3, 4.)</p></div>
-      <div class="mini"><h4>Next 1 h 15 min</h4><p>Sections 9–13: shapes inside a real LLM, then install NumPy and type along as you rebuild Lesson 1's network.</p></div>
+      <div class="mini"><h4>First 2 h 15 min</h4><p>Sections 1–8, with pen and paper: vectors, the dot product, matrix multiplication, the shape rule, batches, transpose, element-wise operations and broadcasting. (Optional: 3Blue1Brown chapters 1, 3, 4.)</p></div>
+      <div class="mini"><h4>Next 1 h 45 min</h4><p>Sections 9–15: shapes inside a real LLM, install NumPy, then type along: axes and reductions, rearranging tensors, and Lesson 1's network in five lines.</p></div>
       <div class="mini"><h4>Last 45 min</h4><p>The exercise (NumPy), the quiz, and the checklist.</p></div>
     </div>
   </div>
@@ -111,6 +116,13 @@
       <dt>FLOP</dt><dd>One basic arithmetic operation (a multiply or an add) on decimal numbers. Used to count how much work a computation is.</dd>
       <dt>Transpose</dt><dd>Flip a matrix so rows become columns. Written \(W^\top\), or <code>W.T</code> in NumPy.</dd>
       <dt>Broadcasting</dt><dd>NumPy's rule for combining blocks of different shapes, like adding one bias vector to every row of a batch.</dd>
+      <dt>Reduction</dt><dd>An operation that squashes a direction of numbers into one number: sum, mean, max, argmax.</dd>
+      <dt>argmax</dt><dd>The <em>position</em> of the biggest number, not the number itself. How the simplest LLMs pick their next word.</dd>
+      <dt>keepdims</dt><dd>An option for reductions that keeps the squashed axis as size 1, so the result can broadcast back onto the original.</dd>
+      <dt>Reshape</dt><dd>Regroup the same numbers into a new shape with the same total count, like (12,) into (3, 4).</dd>
+      <dt>Concatenate / stack</dt><dd>Joining blocks: along an axis that already exists (concatenate), or along a new one (stack).</dd>
+      <dt>View</dt><dd>A new shape or ordering laid over the same numbers in memory, with nothing copied. Reshape, transpose and slicing usually give views.</dd>
+      <dt>Mask</dt><dd>A block of True/False values saying which numbers to keep or hide. The causal mask hides future tokens.</dd>
       <dt>Element-wise operation</dt><dd>Doing the same thing to each number separately (or to matching pairs of numbers), like ReLU, or <code>a * b</code>.</dd>
       <dt>NumPy</dt><dd>The standard Python library for fast math on arrays of numbers. Its loops run in compiled code, not in Python.</dd>
       <dt>dtype</dt><dd>The number format of an array, like <code>float32</code> (4 bytes per number) or <code>float16</code> (2 bytes). It decides memory.</dd>
@@ -131,10 +143,12 @@
       <li><a href="#m9">Shapes inside a real LLM</a></li>
       <li><a href="#m10">Meet NumPy (and install it)</a></li>
       <li><a href="#m11">NumPy basics you'll use every day</a></li>
-      <li><a href="#m12">Lesson 1's network in five lines</a></li>
-      <li><a href="#m13">Why NumPy is fast, and what that teaches about serving</a></li>
-      <li><a href="#m14">This lesson's exercise</a></li>
-      <li><a href="#m15">Quiz</a></li>
+      <li><a href="#m12">Axes: telling an operation which direction to run</a></li>
+      <li><a href="#m13">Rearranging tensors: reshape, transpose, stack, slice</a></li>
+      <li><a href="#m14">Lesson 1's network in five lines</a></li>
+      <li><a href="#m15">Why NumPy is fast, and what that teaches about serving</a></li>
+      <li><a href="#m16">This lesson's exercise</a></li>
+      <li><a href="#m17">Quiz</a></li>
     </ol>
   </div>
 
@@ -421,39 +435,95 @@
 
   <!-- ============================================================ -->
   <h2 id="m8"><span class="num">8</span>Broadcasting and element-wise operations</h2>
+  <p>Matrix multiplication mixes numbers together: every output depends on a whole row and a whole column. Most of the other operations in a model are much simpler. They work <strong>number by number</strong>. This section covers those, and the rule that lets them combine blocks of <em>different</em> shapes. Together with @, these are most of what happens inside an LLM.</p>
+
   <h3>Element-wise operations</h3>
-  <p>Not everything is a matrix multiplication. An <strong>element-wise</strong> operation does the same thing to each number on its own, or to matching pairs of numbers in two same-shaped blocks:</p>
-  <ul>
-    <li><strong>ReLU</strong> on a matrix: turn every negative number into 0, one by one.</li>
-    <li><strong>Adding</strong> two (2 × 2) matrices: add the top-left numbers together, the top-right numbers together, and so on.</li>
-    <li><strong>Multiplying element-wise</strong>: <code>A * B</code> multiplies matching pairs. That is <em>not</em> matrix multiplication.</li>
-  </ul>
+  <p>An <strong>element-wise</strong> operation does the same thing to each number on its own, or to matching pairs of numbers in two blocks. The output always has the same shape as the input. The ones you'll meet constantly:</p>
+  <table>
+    <tr><th>Operation</th><th>In NumPy</th><th>Where you'll see it in an LLM</th></tr>
+    <tr><td>Add, subtract</td><td><code>a + b</code>, <code>a - b</code></td><td>Adding a bias; adding a layer's input back to its output (the "residual", Lesson 5)</td></tr>
+    <tr><td>Multiply, divide pairs</td><td><code>a * b</code>, <code>a / b</code></td><td>Scaling numbers; dividing by a total to turn scores into shares</td></tr>
+    <tr><td>Power, square root</td><td><code>a ** 2</code>, <code>np.sqrt(a)</code></td><td>Measuring how spread out a token's numbers are (normalisation, Lesson 5)</td></tr>
+    <tr><td>Exponential</td><td><code>np.exp(a)</code></td><td>The heart of softmax (Lesson 3)</td></tr>
+    <tr><td>ReLU and friends</td><td><code>np.maximum(0, a)</code></td><td>The activation inside every feed-forward block</td></tr>
+    <tr><td>Compare</td><td><code>a &gt; 0</code></td><td>Gives a block of True/False of the same shape: a <em>mask</em> that marks which numbers to keep</td></tr>
+    <tr><td>Choose</td><td><code>np.where(mask, a, b)</code></td><td>"Where the mask is True take a, otherwise b". Used to hide future tokens in attention (section 13)</td></tr>
+  </table>
   <div class="callout warn">
     <span class="label">The most common beginner bug</span>
     In NumPy, <code>*</code> is element-wise and <code>@</code> is matrix multiplication. <code>[[1, 2], [3, 4]] * [[1, 2], [3, 4]]</code> gives [[1, 4], [9, 16]]. With <code>@</code> it gives [[7, 10], [15, 22]]. If your network gives strange numbers, check which one you used.
   </div>
-  <h3>Broadcasting: adding a bias to a whole batch</h3>
-  <p>After \(X @ W\) you add the bias. But \(X @ W\) is (2 × 2) and the bias \(b\) is just a vector of shape (2,). Every row needs the <em>same</em> bias added. Instead of making you copy \(b\) into every row, NumPy <strong>broadcasts</strong> it: it stretches \(b\) across the rows for you.</p>
+
+  <h3>Broadcasting: combining different shapes</h3>
+  <p>Element-wise operations need numbers to pair up. But very often the two blocks <em>don't</em> have the same shape. The simplest case is a single number: <code>x * 10</code> multiplies every number in <code>x</code> by 10. NumPy didn't need you to build a block full of 10s. It <strong>stretched</strong> the single 10 to match. That stretching is called <strong>broadcasting</strong>, and it works for much more than single numbers.</p>
+  <p>The case you meet in every layer: after \(X @ W\) you add the bias. \(X @ W\) is (2 × 2), but the bias \(b\) is a vector of shape (2,). Every row needs the <em>same</em> bias added, so NumPy stretches \(b\) down the rows:</p>
   <div class="eq">
     <div class="math">$$\begin{bmatrix} 0.6 & 0.8 \\ 1.7 & -2.7 \end{bmatrix} + \begin{bmatrix} 0.1 & -0.2 \end{bmatrix} = \begin{bmatrix} 0.7 & 0.6 \\ 1.8 & -2.9 \end{bmatrix}$$</div>
     <div class="plain">The bias row [0.1, −0.2] is added to <b>each</b> row. Row 1 becomes [0.7, 0.6] (Lesson 1's answer again), row 2 becomes [1.8, −2.9].</div>
   </div>
-  <p>The rule NumPy uses to decide if two shapes can be combined:</p>
+
+  <h3>The rule, step by step</h3>
+  <p>NumPy decides whether two shapes can be combined with three steps. Learn these by heart: you'll use them every day.</p>
   <ol class="steps">
-    <li>Line the shapes up <strong>from the right</strong>. If one is shorter, pretend it has extra 1s on the left.</li>
-    <li>Compare each pair of sizes. They must be <strong>equal</strong>, or one of them must be <strong>1</strong> (a 1 gets stretched to match).</li>
-    <li>If any pair fails, it's an error.</li>
+    <li>Write the two shapes one above the other, <strong>lined up on the right</strong>. If one is shorter, fill the empty spaces on its left with 1s.</li>
+    <li>Go through the columns. Each pair of sizes must be <strong>equal</strong>, or one of them must be <strong>1</strong>. A 1 gets stretched (copied) to match the other size.</li>
+    <li>The result takes the bigger size in each column. If any pair fails (different, and neither is 1), it's an error.</li>
   </ol>
+  <p>Worked through, for a bias added to a batch of activations in an LLM:</p>
+<pre><code>A (activations):   (8, 100, 768)     8 requests, 100 tokens each, 768 numbers per token
+B (bias):          (        768)     one bias number per feature
+
+step 1, pad B:     (1,   1, 768)
+step 2, compare:    8 vs 1 -> stretch,  100 vs 1 -> stretch,  768 = 768 -> fine
+step 3, result:    (8, 100, 768)     the same 768 biases added to all 800 tokens</code></pre>
+
+  <h3>The three shapes of stretching</h3>
+  <p>For 2-D blocks there are only three patterns. Once you see them, you'll recognise every broadcast:</p>
+  <div class="grid">
+    <div class="mini"><h4>A row: (3, 3) + (3,)</h4><p>The row is copied <strong>down</strong>: every row gets the same numbers added. One value <em>per column</em>. This is the bias.</p></div>
+    <div class="mini"><h4>A column: (3, 3) + (3, 1)</h4><p>The column is copied <strong>across</strong>: every number in row i gets the same value. One value <em>per row</em>, e.g. one per token.</p></div>
+    <div class="mini"><h4>Column and row: (3, 1) + (1, 3)</h4><p><strong>Both</strong> stretch, and a full (3, 3) grid comes out: every pairing of a row value with a column value. Used to build grids like "token i vs token j".</p></div>
+  </div>
+  <div class="widget">
+    <div class="wtitle">Broadcast explorer</div>
+    <p class="small">Pick a case. Solid cells are the real numbers. Faded, dashed cells are copies made by stretching (NumPy doesn't actually store them; more on that below).</p>
+    <div class="presets" id="bc-presets">
+      <button type="button" data-c="row">Row: (3, 3) + (3,)</button>
+      <button type="button" data-c="col">Column: (3, 3) + (3, 1)</button>
+      <button type="button" data-c="outer">Column + row: (3, 1) + (1, 3)</button>
+      <button type="button" data-c="scalar">Single number: (3, 3) + ()</button>
+      <button type="button" data-c="trap">The trap: (3,) + (3, 1)</button>
+      <button type="button" data-c="err">Error: (2, 3) + (2,)</button>
+    </div>
+    <div class="mm" id="bc-view"></div>
+    <div class="readout" id="bc-readout"></div>
+  </div>
+
+  <h3>More cases, from real models</h3>
   <table>
-    <tr><th>A</th><th>B</th><th>Result</th><th>Why</th></tr>
-    <tr><td>(2, 2)</td><td>(2,)</td><td>(2, 2)</td><td>Line up from the right: 2 = 2. B is treated as (1, 2), and the 1 stretches.</td></tr>
-    <tr><td>(64, 3072)</td><td>(3072,)</td><td>(64, 3072)</td><td>The same bias for all 64 rows. This is every layer's "+ b".</td></tr>
-    <tr><td>(4, 3)</td><td>(4, 1)</td><td>(4, 3)</td><td>3 vs 1: stretch. 4 = 4. One number per row, copied across.</td></tr>
+    <tr><th>A</th><th>B</th><th>Result</th><th>What it is</th></tr>
+    <tr><td>(64, 3072)</td><td>(3072,)</td><td>(64, 3072)</td><td>A bias for a batch of 64. Every layer's "+ b".</td></tr>
+    <tr><td>(8, 100, 768)</td><td>(768,)</td><td>(8, 100, 768)</td><td>The same bias, now with a batch axis and a token axis in front. Still just "line up on the right".</td></tr>
+    <tr><td>(8, 100, 768)</td><td>(8, 100, 1)</td><td>(8, 100, 768)</td><td>One number per token (e.g. how big that token's numbers are), stretched across its 768 features. Normalisation in Lesson 5 does exactly this.</td></tr>
+    <tr><td>(8, 100, 100)</td><td>(100, 100)</td><td>(8, 100, 100)</td><td>One (100 × 100) grid of "which token may look at which" added to the attention scores of all 8 requests.</td></tr>
+    <tr><td>(8, 100, 768)</td><td>(8, 100)</td><td><b>Error</b></td><td>From the right: 768 vs 100. You meant (8, 100, 1). Section 12 shows how to keep that 1.</td></tr>
     <tr><td>(4, 3)</td><td>(4,)</td><td><b>Error</b></td><td>From the right: 3 vs 4. Not equal, neither is 1.</td></tr>
   </table>
+
+  <div class="callout warn">
+    <span class="label">The silent bug: a broadcast you didn't want</span>
+    Errors are the <em>good</em> case: you notice them. The dangerous case is when shapes happen to fit in a way you didn't mean. Say <code>a</code> has shape (4,) and <code>b</code> has shape (4, 1), and you meant to subtract four numbers from four numbers. <code>a - b</code> doesn't fail. Lined up on the right it's (1, 4) vs (4, 1), so <strong>both stretch</strong> and you get a (4, 4) grid of 16 numbers. Nothing crashes; the answer is just wrong. The habit that protects you: <strong>after any line that combines two blocks, know what shape should come out, and check it</strong> (<code>print(result.shape)</code>).
+  </div>
+
+  <h3>Broadcasting doesn't copy anything</h3>
+  <p>"Stretching" sounds like copying, but NumPy is smarter than that. It just reads the same numbers again as it moves along the stretched axis. Adding a (768,) bias to a (1000, 768) batch never builds a (1000, 768) block of biases; the bias stays 768 numbers (6 KB) in memory.</p>
   <div class="callout analogy">
-    <span class="label">Analogy: a price change in a spreadsheet</span>
-    You have a sheet of 1,000 products (rows) with prices in 3 countries (columns), and you want to add a different shipping fee per country. You don't type the three fees into all 1,000 rows. You write them once and say "apply to every row". That's broadcasting.
+    <span class="label">Analogy: a shipping fee in a spreadsheet</span>
+    You have a sheet of 1,000 products (rows) with prices in 3 countries (columns), and you want to add a different shipping fee per country. You don't type the three fees into all 1,000 rows. You write them once, in one row, and say "apply to every row". That's broadcasting: written once, used everywhere, no copies.
+  </div>
+  <div class="callout infer">
+    <span class="label">Inference link</span>
+    Inference engines lean on this all the time. One bias serves every request in the batch. One mask serves every attention head. One set of "scale" numbers (Lesson 9, quantization) serves a whole row of weights. Because nothing is copied, memory stays free for what really grows: the KV cache.
   </div>
 
   <!-- ============================================================ -->
@@ -488,6 +558,8 @@
       <button type="button" data-p="8,1000,768|@|768,3072">GPT-2 batch</button>
       <button type="button" data-p="64,3072|+|3072">Add a bias</button>
       <button type="button" data-p="4,3|+|4">Broadcast error</button>
+      <button type="button" data-p="8,100,768|+|8,100,1">Per-token scale</button>
+      <button type="button" data-p="4|+|4,1">Silent trap</button>
     </div>
     <div class="readout" id="shape-readout"></div>
   </div>
@@ -545,11 +617,192 @@ M.sum(axis=<span class="n">0</span>)                <span class="c"># array([5, 
 M.sum(axis=<span class="n">1</span>)                <span class="c"># array([ 6, 15]):  add ACROSS each row, shape (2,)</span></code></pre>
   <div class="callout idea">
     <span class="label">How to remember axis</span>
-    <code>axis=0</code> means "squash axis 0". M has shape (2, 3); summing over axis 0 squashes the 2 and leaves shape (3,). Summing over axis 1 squashes the 3 and leaves (2,). <strong>The axis you name is the one that disappears.</strong> You'll use this in Lesson 3, where softmax adds up across each row.
+    <code>axis=0</code> means "squash axis 0". M has shape (2, 3); summing over axis 0 squashes the 2 and leaves shape (3,). Summing over axis 1 squashes the 3 and leaves (2,). <strong>The axis you name is the one that disappears.</strong> Section 12 goes much deeper, with a widget to play with.
   </div>
 
   <!-- ============================================================ -->
-  <h2 id="m12"><span class="num">12</span>Lesson 1's network in five lines</h2>
+  <h2 id="m12"><span class="num">12</span>Axes: telling an operation which direction to run</h2>
+  <p>Many operations squash a whole direction of numbers into one number: add them up, average them, find the biggest. These are called <strong>reductions</strong>. On a matrix there are always three choices: squash everything, squash down the rows, or squash across each row. The <code>axis</code> argument is how you choose. Getting it wrong is one of the most common bugs in model code, so it's worth an unhurried half hour.</p>
+
+  <h3>Numbering the axes</h3>
+  <p>Axes are numbered by their position in the shape, starting from 0. You can also count from the end with negative numbers: <code>-1</code> is always the <strong>last</strong> axis, <code>-2</code> the one before it.</p>
+  <table>
+    <tr><th>Shape</th><th>axis 0</th><th>axis 1</th><th>axis 2</th><th>axis -1 (the last)</th></tr>
+    <tr><td>Matrix (3, 4)</td><td>the 3 rows (runs <strong>down</strong>)</td><td>the 4 columns (runs <strong>across</strong>)</td><td>none</td><td>same as axis 1</td></tr>
+    <tr><td>LLM activations (B, T, D)</td><td>which request</td><td>which token</td><td>which feature of that token</td><td>same as axis 2: the features</td></tr>
+  </table>
+  <p>Model code writes <code>axis=-1</code> almost everywhere, because "the last axis" means "the features of each token" no matter how many axes come in front: (T, D), (B, T, D) or (B, heads, T, D) all end in the same place.</p>
+
+  <h3>The one rule: the axis you name disappears</h3>
+  <p>Take this (3, 4) matrix, which we'll call M:</p>
+<pre><code>M = np.array([[<span class="n">3</span>, <span class="n">1</span>, <span class="n">4</span>, <span class="n">1</span>],
+              [<span class="n">5</span>, <span class="n">9</span>, <span class="n">2</span>, <span class="n">6</span>],
+              [<span class="n">5</span>, <span class="n">3</span>, <span class="n">5</span>, <span class="n">8</span>]])         <span class="c"># shape (3, 4)</span></code></pre>
+  <table>
+    <tr><th>Code</th><th>Result</th><th>Shape</th><th>In words</th></tr>
+    <tr><td><code>M.sum()</code></td><td>52</td><td>()</td><td>Every number added up. Both axes disappear.</td></tr>
+    <tr><td><code>M.sum(axis=0)</code></td><td>[13, 13, 11, 15]</td><td>(4,)</td><td>Add <strong>down</strong> each column. The 3 (rows) disappears: one answer per column.</td></tr>
+    <tr><td><code>M.sum(axis=1)</code></td><td>[9, 22, 21]</td><td>(3,)</td><td>Add <strong>across</strong> each row. The 4 (columns) disappears: one answer per row.</td></tr>
+    <tr><td><code>M.mean(axis=1)</code></td><td>[2.25, 5.5, 5.25]</td><td>(3,)</td><td>The average of each row.</td></tr>
+    <tr><td><code>M.max(axis=1)</code></td><td>[4, 9, 8]</td><td>(3,)</td><td>The biggest number in each row.</td></tr>
+    <tr><td><code>M.argmax(axis=1)</code></td><td>[2, 1, 3]</td><td>(3,)</td><td><em>Where</em> the biggest number is in each row (its column position, counting from 0).</td></tr>
+  </table>
+  <p>The same works for any number of axes. For a block X of shape (2, 3, 4):</p>
+<pre><code>X.sum(axis=<span class="n">0</span>).shape     <span class="c"># (3, 4)   the 2 disappears</span>
+X.sum(axis=<span class="n">1</span>).shape     <span class="c"># (2, 4)   the 3 disappears</span>
+X.sum(axis=<span class="n">-1</span>).shape    <span class="c"># (2, 3)   the 4 disappears: one number per (request, token)</span></code></pre>
+  <div class="widget">
+    <div class="wtitle">Axis explorer</div>
+    <p class="small">Pick an operation and an axis. The answer appears where it belongs: under the columns for axis 0, beside the rows for axis 1. For max and argmax, the winning numbers light up.</p>
+    <div class="presets" id="ax-ops">
+      <button type="button" data-op="sum">sum</button>
+      <button type="button" data-op="mean">mean</button>
+      <button type="button" data-op="max">max</button>
+      <button type="button" data-op="argmax">argmax</button>
+    </div>
+    <div class="presets" id="ax-axes">
+      <button type="button" data-ax="0">axis=0 (down)</button>
+      <button type="button" data-ax="1">axis=1 (across)</button>
+      <button type="button" data-ax="none">no axis (everything)</button>
+      <label style="margin-left:10px;font-size:14px"><input type="checkbox" id="ax-keep"> keepdims=True</label>
+    </div>
+    <div class="mm" id="ax-view"></div>
+    <div class="readout" id="ax-readout"></div>
+  </div>
+
+  <h3>keepdims: keep the squashed axis as a 1</h3>
+  <p>Very often you reduce something and then want to combine the result with the original. The classic example: <strong>turn each row into shares that add up to 1</strong>, by dividing each row by its own total. That's how scores become probabilities.</p>
+<pre><code>totals = M.sum(axis=<span class="n">1</span>)          <span class="c"># [9, 22, 21], shape (3,)</span>
+M / totals                      <span class="c"># ERROR: (3, 4) vs (3,), lined up on the right: 4 vs 3</span></code></pre>
+  <p>The sum threw away the axis, and broadcasting then lines the 3 totals up with the 4 <em>columns</em>. The fix is <code>keepdims=True</code>, which keeps the squashed axis as a 1:</p>
+<pre><code>totals = M.sum(axis=<span class="n">1</span>, keepdims=<span class="kw">True</span>)   <span class="c"># [[9], [22], [21]], shape (3, 1): a column</span>
+shares = M / totals                     <span class="c"># (3, 4) / (3, 1): each row divided by its own total</span>
+shares.sum(axis=<span class="n">1</span>)                      <span class="c"># [1., 1., 1.]  every row now adds up to 1</span></code></pre>
+  <p>Now it's the "column" pattern from section 8: one value per row, stretched across. <strong>Rule of thumb: if you reduce in order to combine the result with the original, use <code>keepdims=True</code>.</strong></p>
+  <div class="callout warn">
+    <span class="label">Why this matters even when there's no error</span>
+    With a square matrix, the mistake doesn't crash. For S = [[1, 2, 3], [4, 5, 6], [7, 8, 9]], <code>S / S.sum(axis=1)</code> runs fine, because (3, 3) and (3,) fit. But it divides each <em>column</em> by a row total. The first row comes out [0.167, 0.133, 0.125] (adds up to 0.43) instead of [0.167, 0.333, 0.5] (adds up to 1). Nothing warns you. In a real model, the number of tokens and the number of features are sometimes equal by coincidence, and this bug hides until they aren't.
+  </div>
+
+  <h3>argmax: the simplest way an LLM picks its next word</h3>
+  <p>At the end of every step, an LLM produces one score per word in its vocabulary for each request. With 3 requests and a 5-word vocabulary, that's a (3, 5) block, called the <em>logits</em>:</p>
+<pre><code>logits = np.array([[<span class="n">2.0</span>, <span class="n">0.1</span>, <span class="n">-1.0</span>, <span class="n">3.5</span>,  <span class="n">0.0</span>],    <span class="c"># request 0</span>
+                   [<span class="n">0.3</span>, <span class="n">4.2</span>,  <span class="n">1.1</span>, <span class="n">0.0</span>, <span class="n">-2.0</span>],    <span class="c"># request 1</span>
+                   [<span class="n">1.0</span>, <span class="n">1.0</span>,  <span class="n">0.5</span>, <span class="n">0.2</span>,  <span class="n">2.5</span>]])   <span class="c"># request 2</span>
+
+next_tokens = logits.argmax(axis=<span class="n">-1</span>)    <span class="c"># [3, 1, 4], shape (3,): one chosen word per request</span></code></pre>
+  <p>Picking the highest score is called <em>greedy decoding</em>. Lesson 8 covers smarter ways to choose, but the shape story is the same: (batch, vocabulary) goes in, one token ID per request comes out.</p>
+  <div class="callout infer">
+    <span class="label">Inference link: never reduce across the batch</span>
+    Look at which axes get reduced inside an LLM: the features of a token (axis -1) and, in attention, the tokens of one request. <strong>Never axis 0, the batch.</strong> No request's numbers are ever mixed with another's. That's exactly what makes batching safe: an engine can put any requests side by side in one big matrix and each gets the same answer it would get alone. When you build a batching engine in Week 2, this is the guarantee you rely on.
+  </div>
+
+  <!-- ============================================================ -->
+  <h2 id="m13"><span class="num">13</span>Rearranging tensors: reshape, transpose, stack, slice</h2>
+  <p>The last group of everyday operations doesn't do any math at all. It changes how the numbers are <em>arranged</em>: their shape, the order of the axes, or which part you're looking at. Model code is full of these, mostly to get shapes ready for the next @. Here are the ones you'll see in nearly every LLM.</p>
+
+  <h3>reshape: same numbers, new shape</h3>
+  <p><code>reshape</code> regroups the numbers into a new shape. The only rule: <strong>the total count must stay the same</strong>. You can write <code>-1</code> for one size and NumPy works it out.</p>
+<pre><code>r = np.arange(<span class="n">12</span>)       <span class="c"># [0, 1, 2, ..., 11], shape (12,)</span>
+r.reshape(<span class="n">3</span>, <span class="n">4</span>)         <span class="c"># [[0, 1, 2, 3], [4, 5, 6, 7], [8, 9, 10, 11]]</span>
+r.reshape(<span class="n">2</span>, <span class="n">-1</span>)        <span class="c"># shape (2, 6): 12 / 2 = 6, worked out for you</span>
+r.reshape(<span class="n">5</span>, <span class="n">-1</span>)        <span class="c"># ERROR: 12 numbers can't make rows of equal length 5</span></code></pre>
+  <p>Reshape always reads the numbers in the same order: <strong>left to right, then top to bottom</strong>, like reading a page. It never moves a number past another. That's why reshape and transpose are <em>not</em> the same thing, even when the shapes match:</p>
+  <table>
+    <tr><th>Start: <code>a = np.arange(6).reshape(2, 3)</code></th><th><code>a.reshape(3, 2)</code></th><th><code>a.T</code></th></tr>
+    <tr><td>[[0, 1, 2],<br>&nbsp;[3, 4, 5]]</td><td>[[0, 1],<br>&nbsp;[2, 3],<br>&nbsp;[4, 5]]<br><span class="small">Same reading order, cut into rows of 2.</span></td><td>[[0, 3],<br>&nbsp;[1, 4],<br>&nbsp;[2, 5]]<br><span class="small">Rows became columns.</span></td></tr>
+  </table>
+  <p>Both give shape (3, 2), with different numbers in each place. Use reshape to <em>regroup</em>, transpose to <em>flip which axis is which</em>.</p>
+
+  <h3>The most famous rearrangement: splitting into attention heads</h3>
+  <p>In Lesson 5 you met multi-head attention: GPT-2 cuts each token's 768 numbers into 12 heads of 64 numbers each, and every head does its own attention. In code that's a reshape followed by a transpose. For 2 requests of 5 tokens:</p>
+<pre><code>X.shape                                  <span class="c"># (2, 5, 768)       (batch, tokens, features)</span>
+H = X.reshape(<span class="n">2</span>, <span class="n">5</span>, <span class="n">12</span>, <span class="n">64</span>)              <span class="c"># (2, 5, 12, 64)    cut 768 into 12 groups of 64</span>
+H = H.transpose(<span class="n">0</span>, <span class="n">2</span>, <span class="n">1</span>, <span class="n">3</span>)              <span class="c"># (2, 12, 5, 64)    (batch, heads, tokens, 64)</span></code></pre>
+  <p><code>transpose(0, 2, 1, 3)</code> means "the new axes are the old axes 0, 2, 1, 3 in that order": it swaps the tokens axis and the heads axis. Why bother? Because @ works on the <strong>last two axes</strong> and treats everything in front as a batch. With heads moved to the front, each head's (5, 64) block is a separate matrix, so one @ runs attention for all 2 × 12 = 24 (request, head) pairs at once. With Q and K split into heads the same way:</p>
+<pre><code>Q @ K.swapaxes(<span class="n">-1</span>, <span class="n">-2</span>)     <span class="c"># (2, 12, 5, 64) @ (2, 12, 64, 5) -&gt; (2, 12, 5, 5)</span>
+                           <span class="c"># a 5 x 5 score grid for every request and every head</span></code></pre>
+  <div class="callout warn">
+    <span class="label">Careful with .T on more than two axes</span>
+    <code>.T</code> reverses <em>all</em> the axes. On a (2, 12, 5, 64) block it gives (64, 5, 12, 2), which is nonsense here. To flip just the last two, use <code>swapaxes(-1, -2)</code>. This is the batched version of the \(QK^\top\) from section 7.
+  </div>
+  <p>Afterwards the heads are put back together the same way in reverse: <code>transpose(0, 2, 1, 3)</code> then <code>reshape(2, 5, 768)</code>. You get exactly the starting layout back.</p>
+
+  <h3>Adding and removing axes of size 1</h3>
+  <p>Sometimes you need an extra axis of size 1, usually to make broadcasting do what you mean. <code>None</code> in an index inserts one:</p>
+<pre><code>v = np.array([<span class="n">1</span>, <span class="n">2</span>, <span class="n">3</span>])     <span class="c"># (3,)</span>
+v[<span class="kw">None</span>, :]                  <span class="c"># (1, 3)   a row</span>
+v[:, <span class="kw">None</span>]                  <span class="c"># (3, 1)   a column</span>
+np.expand_dims(v, <span class="n">0</span>)        <span class="c"># (1, 3)   the same as v[None, :], with a longer name</span>
+np.zeros((<span class="n">1</span>, <span class="n">3</span>, <span class="n">1</span>)).squeeze()   <span class="c"># (3,)   squeeze removes every axis of size 1</span></code></pre>
+  <p>So the fix for the "(8, 100, 768) and (8, 100)" error in section 8 is <code>x[:, :, None]</code>, or <code>keepdims=True</code> when the (8, 100) came from a reduction.</p>
+
+  <h3>concatenate and stack: joining blocks</h3>
+  <ul>
+    <li><strong>concatenate</strong> joins blocks along an axis that already exists. The blocks must match on every other axis.</li>
+    <li><strong>stack</strong> joins same-shaped blocks along a <em>new</em> axis.</li>
+  </ul>
+<pre><code>cache = np.zeros((<span class="n">5</span>, <span class="n">64</span>))                     <span class="c"># keys for 5 tokens so far</span>
+new = np.ones((<span class="n">1</span>, <span class="n">64</span>))                        <span class="c"># the key for the token just generated</span>
+np.concatenate([cache, new], axis=<span class="n">0</span>).shape    <span class="c"># (6, 64): one more token</span>
+
+a, b, c = np.zeros(<span class="n">768</span>), np.zeros(<span class="n">768</span>), np.zeros(<span class="n">768</span>)   <span class="c"># three requests, one token each</span>
+np.stack([a, b, c]).shape                     <span class="c"># (3, 768): a batch</span></code></pre>
+  <p>The first is the KV cache from Lesson 6 growing by one token. The second is how separate requests become one batch matrix.</p>
+
+  <h3>Slicing and picking rows</h3>
+<pre><code>X.shape              <span class="c"># (8, 100, 768)</span>
+X[<span class="n">0</span>].shape           <span class="c"># (100, 768)   request 0 only</span>
+X[:, :<span class="n">3</span>].shape       <span class="c"># (8, 3, 768)  the first 3 tokens of every request</span>
+X[:, <span class="n">-1</span>, :].shape    <span class="c"># (8, 768)     the LAST token of every request</span></code></pre>
+  <p>That last one appears in every LLM: only the last token's output is used to predict the next word, so models slice it out before the final layer. You can also index with a <strong>list of positions</strong>, which picks those rows in that order, repeats allowed:</p>
+<pre><code>E = np.arange(<span class="n">40</span>).reshape(<span class="n">10</span>, <span class="n">4</span>)   <span class="c"># a table: 10 rows of 4 numbers</span>
+E[[<span class="n">3</span>, <span class="n">3</span>, <span class="n">7</span>]]                       <span class="c"># rows 3, 3 and 7: shape (3, 4)</span></code></pre>
+  <p>That's exactly how an LLM turns token IDs into vectors: it picks rows from a big table. You'll do it for real in Lesson 3.</p>
+
+  <h3>Masks: hiding some numbers</h3>
+  <p>Comparisons and <code>np.where</code> from section 8 combine into <em>masks</em>. The most important mask in an LLM stops each token from looking at tokens that come after it:</p>
+<pre><code>scores = np.arange(<span class="n">16.0</span>).reshape(<span class="n">4</span>, <span class="n">4</span>)          <span class="c"># pretend attention scores, (4, 4)</span>
+future = np.triu(np.ones((<span class="n">4</span>, <span class="n">4</span>), dtype=bool), k=<span class="n">1</span>)
+<span class="c"># [[F, T, T, T],      True above the diagonal: "this is a future token"</span>
+<span class="c">#  [F, F, T, T],</span>
+<span class="c">#  [F, F, F, T],</span>
+<span class="c">#  [F, F, F, F]]</span>
+np.where(future, -np.inf, scores)
+<span class="c"># [[ 0, -inf, -inf, -inf],</span>
+<span class="c">#  [ 4,    5, -inf, -inf],</span>
+<span class="c">#  [ 8,    9,   10, -inf],</span>
+<span class="c">#  [12,   13,   14,   15]]</span></code></pre>
+  <p><code>np.triu</code> keeps the upper triangle of a matrix (<code>k=1</code>: starting one above the diagonal). Minus infinity becomes exactly 0 after softmax (Lesson 3), so future tokens get no attention at all. Lesson 5 called this the causal mask; now you can build one.</p>
+
+  <h3>einsum: one more you'll see in other people's code</h3>
+  <p>Some code writes multiplications with <code>np.einsum</code>, which spells out the axes with letters: <code>np.einsum('btd,df->btf', X, W)</code> is the same as <code>X @ W</code>, for X of shape (b, t, d) and W of shape (d, f). Letters that appear on both inputs but not in the output (here <em>d</em>) are multiplied and added up. You don't need to write it, but now you can read it: it's just the shape rule written as letters.</p>
+
+  <h3>Views: most rearranging is free</h3>
+  <p>reshape, transpose, slicing and broadcasting usually <strong>don't copy any numbers</strong>. They return a <em>view</em>: a new shape and a new reading order laid over the same memory. That's why they're instant even on huge arrays. concatenate and stack are different: they build a brand-new block and copy everything into it.</p>
+  <div class="callout infer">
+    <span class="label">Inference link: why engines don't concatenate the KV cache</span>
+    Growing a cache with <code>np.concatenate</code> copies the <em>entire</em> cache every time one token is added. For a long answer, that's copying gigabytes over and over. Real engines never do this. They set aside memory in advance and write each new token's keys and values into the next free spot. vLLM goes further and hands out memory in small fixed-size blocks, like pages in a notebook: that's <strong>PagedAttention</strong>, which you'll build in Week 3. The problem it solves is this exact copy.
+  </div>
+
+  <h3>Cheat sheet</h3>
+  <table>
+    <tr><th>Operation</th><th>Shape in → out (example)</th><th>Where in an LLM</th></tr>
+    <tr><td><code>x.reshape(...)</code></td><td>(2, 5, 768) → (2, 5, 12, 64)</td><td>Splitting into heads, merging them back</td></tr>
+    <tr><td><code>x.transpose(0, 2, 1, 3)</code></td><td>(2, 5, 12, 64) → (2, 12, 5, 64)</td><td>Moving heads in front so @ treats them as a batch</td></tr>
+    <tr><td><code>x.swapaxes(-1, -2)</code></td><td>(…, 5, 64) → (…, 64, 5)</td><td>\(K^\top\) in attention</td></tr>
+    <tr><td><code>x.sum / mean / max(axis=-1, keepdims=True)</code></td><td>(B, T, D) → (B, T, 1)</td><td>Softmax, normalisation</td></tr>
+    <tr><td><code>x.argmax(axis=-1)</code></td><td>(B, V) → (B,)</td><td>Greedy choice of the next token</td></tr>
+    <tr><td><code>x[:, None]</code>, <code>squeeze()</code></td><td>(3,) → (3, 1) and back</td><td>Making broadcasting do what you mean</td></tr>
+    <tr><td><code>np.concatenate([a, b], axis=0)</code></td><td>(5, 64) + (1, 64) → (6, 64)</td><td>Growing a cache (the slow, copying way)</td></tr>
+    <tr><td><code>np.stack([a, b, c])</code></td><td>3 × (768,) → (3, 768)</td><td>Turning requests into a batch</td></tr>
+    <tr><td><code>x[:, -1, :]</code></td><td>(B, T, D) → (B, D)</td><td>Taking the last token to predict the next word</td></tr>
+    <tr><td><code>table[ids]</code></td><td>(V, D) and (T,) → (T, D)</td><td>Looking up token vectors (Lesson 3)</td></tr>
+    <tr><td><code>np.where(mask, a, b)</code></td><td>same shape in and out</td><td>The causal mask</td></tr>
+  </table>
+
+  <!-- ============================================================ -->
+  <h2 id="m14"><span class="num">14</span>Lesson 1's network in five lines</h2>
   <p>In Lesson 1 the forward pass needed nested loops. Here's the same two-layer network in NumPy, running a whole batch of two inputs at once:</p>
 <pre><code><span class="kw">import</span> numpy <span class="kw">as</span> np
 
@@ -580,7 +833,7 @@ print(forward(X))                                       <span class="c"># [[1. ]
   </div>
 
   <!-- ============================================================ -->
-  <h2 id="m13"><span class="num">13</span>Why NumPy is fast, and what that teaches about serving</h2>
+  <h2 id="m15"><span class="num">15</span>Why NumPy is fast, and what that teaches about serving</h2>
   <p>On this Mac, multiplying two (200 × 200) matrices took about <strong>0.8 seconds</strong> with plain Python loops and about <strong>0.2 milliseconds</strong> with NumPy: <strong>thousands of times faster</strong> for the same 16 million FLOPs. Three reasons:</p>
   <ol class="steps">
     <li><strong>No Python overhead per number.</strong> Each step of a Python loop carries extra bookkeeping (what type is this? where is it stored?). NumPy runs its loops in compiled code that skips all that.</li>
@@ -599,7 +852,7 @@ W.astype(np.float16).nbytes   <span class="c"># 4718592   (about 4.7 MB): 2 byte
   </div>
 
   <!-- ============================================================ -->
-  <h2 id="m14"><span class="num">14</span>This lesson's exercise</h2>
+  <h2 id="m16"><span class="num">16</span>This lesson's exercise</h2>
   <p>Open <code>exercises/lesson02/lesson02.py</code>. Want to read it first, on any device? <a href="exercise-02.html">View the exercise online →</a> It needs NumPy, so activate the environment from section 10 first. Fill in the <code>TODO</code>s, then run:</p>
 <pre><code>cd ~/Desktop/client_projects/notes/inference
 source .venv/bin/activate
@@ -611,12 +864,13 @@ python lesson02.py</code></pre>
     <div class="mini"><h4>Part 2 · FLOPs</h4><p>Count the work in a matrix multiplication, then for GPT-2's feed-forward block.</p></div>
     <div class="mini"><h4>Part 3 · Broadcasting</h4><p>Write the broadcasting rule yourself, and check it against NumPy.</p></div>
     <div class="mini"><h4>Part 4 · NumPy network</h4><p>Rebuild Lesson 1's network for a batch, and get [[1.0], [2.6]].</p></div>
-    <div class="mini"><h4>Part 5 · Speed race</h4><p>Python loops vs NumPy on the same multiplication. See the gap on your own Mac.</p></div>
-    <div class="mini"><h4>Part 6 · Explain</h4><p>Why batching makes inference cheaper, explained with shapes, as if to an interviewer.</p></div>
+    <div class="mini"><h4>Part 5 · Axes and rearranging</h4><p>Normalise rows with keepdims, pick next tokens with argmax, and split a batch into attention heads.</p></div>
+    <div class="mini"><h4>Part 6 · Speed race</h4><p>Python loops vs NumPy on the same multiplication. See the gap on your own Mac.</p></div>
+    <div class="mini"><h4>Part 7 · Explain</h4><p>Why batching makes inference cheaper, explained with shapes, as if to an interviewer.</p></div>
   </div>
 
   <!-- ============================================================ -->
-  <h2 id="m15"><span class="num">15</span>Quiz: say the answer out loud first</h2>
+  <h2 id="m17"><span class="num">17</span>Quiz: say the answer out loud first</h2>
   <div class="quiz">
     <details><summary>A batch of 32 inputs, each with 768 numbers. What shape is the batch matrix?</summary><div class="ans">(32, 768): one row per input, rows first.</div></details>
     <details><summary>What is the shape of (8, 512) @ (512, 2048)? And of (8, 512) @ (2048, 512)?</summary><div class="ans">The first is (8, 2048): inner 512s match, outer numbers remain. The second is an error: inner 512 ≠ 2048. Transposing the second matrix fixes it: (8, 512) @ (512, 2048).</div></details>
@@ -630,6 +884,14 @@ python lesson02.py</code></pre>
     <details><summary>Why is NumPy so much faster than Python loops?</summary><div class="ans">It runs its loops in compiled code without per-number Python bookkeeping, stores numbers packed together in one format, and hands matrix multiplication to a tuned library that does many multiply-adds at once.</div></details>
     <details><summary>How much memory does a (768, 3072) weight matrix take in float32? In float16?</summary><div class="ans">768 × 3072 = 2,359,296 numbers. Times 4 bytes ≈ 9.4 MB in float32; times 2 bytes ≈ 4.7 MB in float16.</div></details>
     <details><summary>When an LLM writes its answer for a single user, each layer becomes a (1 × d) @ (d × d) multiply. Why is that wasteful?</summary><div class="ans">The whole d × d weight matrix must be read from memory to do just one row of math: very little work per byte read. The chip spends most of its time waiting for memory, not computing. Batching more users fixes this.</div></details>
+    <details><summary>(5, 1) + (1, 4): does it work, and what shape comes out?</summary><div class="ans">Yes: (5, 4). Lined up on the right, 1 vs 4 stretches and 5 vs 1 stretches, so both sides stretch and you get every pairing of a row value with a column value.</div></details>
+    <details><summary>a has shape (4,), b has shape (4, 1). You meant a - b to give 4 numbers. What actually happens, and why is it dangerous?</summary><div class="ans">It gives a (4, 4) grid: (1, 4) vs (4, 1) means both stretch. It's dangerous because nothing crashes: the code runs and the answer is silently wrong. Always know what shape should come out and check it.</div></details>
+    <details><summary>X has shape (8, 100, 768). What shapes are X.mean(axis=-1) and X.mean(axis=-1, keepdims=True)? Which one can you subtract from X?</summary><div class="ans">(8, 100) and (8, 100, 1). Only the second: (8, 100, 768) − (8, 100, 1) broadcasts the per-token mean across the 768 features. The first fails (768 vs 100).</div></details>
+    <details><summary>Logits have shape (16, 50257). What does logits.argmax(axis=-1) give you?</summary><div class="ans">Shape (16,): for each of the 16 requests, the ID of the highest-scoring token. That's greedy decoding.</div></details>
+    <details><summary>Why does an LLM never reduce along the batch axis, and why does that matter for serving?</summary><div class="ans">Reducing along axis 0 would mix different users' numbers together. Because every reduction runs within one request, any requests can share a batch and each still gets exactly the answer it would get alone. That's what makes batching safe.</div></details>
+    <details><summary>a = np.arange(6).reshape(2, 3). Are a.reshape(3, 2) and a.T the same?</summary><div class="ans">No. Both are (3, 2), but reshape keeps the reading order and just regroups: [[0, 1], [2, 3], [4, 5]]. Transpose turns rows into columns: [[0, 3], [1, 4], [2, 5]].</div></details>
+    <details><summary>How do you go from (B, T, 768) to 12 heads of 64, laid out so @ can run all heads at once?</summary><div class="ans">reshape(B, T, 12, 64), then transpose(0, 2, 1, 3) to get (B, 12, T, 64). @ works on the last two axes, so (B, 12) act as a batch of separate (T, 64) matrices.</div></details>
+    <details><summary>Why is growing a KV cache with np.concatenate a bad idea?</summary><div class="ans">concatenate builds a new block and copies everything, so each new token copies the whole cache. Real engines set memory aside in advance and write into the next free spot; vLLM's PagedAttention hands it out in fixed-size blocks.</div></details>
   </div>
 
   <h3>Lesson 2 done when you can…</h3>
@@ -639,6 +901,8 @@ python lesson02.py</code></pre>
     <li><label><input type="checkbox" data-key="w1l2-3"><span>Count the FLOPs of a matrix multiplication, and explain "2 FLOPs per parameter per token"</span></label></li>
     <li><label><input type="checkbox" data-key="w1l2-4"><span>Explain why a batch is a taller matrix and why that makes inference cheaper</span></label></li>
     <li><label><input type="checkbox" data-key="w1l2-5"><span>Explain transpose and broadcasting, and the difference between * and @</span></label></li>
+    <li><label><input type="checkbox" data-key="w1l2-7"><span>Use axis and keepdims correctly, and explain why a model never reduces across the batch</span></label></li>
+    <li><label><input type="checkbox" data-key="w1l2-8"><span>Split a (B, T, 768) block into heads with reshape and transpose, and say which rearrangements copy memory</span></label></li>
     <li><label><input type="checkbox" data-key="w1l2-6"><span>Finish <code>exercises/lesson02/lesson02.py</code> (all passing) and ask Claude to check it</span></label></li>
   </ul>
 
@@ -751,11 +1015,125 @@ python lesson02.py</code></pre>
     out.innerHTML = `${show(A)} @ ${show(B)} → <b>${show(res)}</b><br>Inner ${k} = ${k2}, so it works. ${rows.toLocaleString()} row(s) × ${n.toLocaleString()} column(s), each a dot product of length ${k.toLocaleString()}.<br>Work: 2 × ${rows.toLocaleString()} × ${k.toLocaleString()} × ${n.toLocaleString()} ≈ <b>${big(flops)} FLOPs</b>`;
   }
   [a, b].forEach(x => x.addEventListener('input', render)); op.addEventListener('change', render);
-  document.querySelectorAll('.presets button').forEach(btn => btn.addEventListener('click', () => {
+  document.querySelectorAll('.presets button[data-p]').forEach(btn => btn.addEventListener('click', () => {
     const [x, o, y] = btn.dataset.p.split('|'); a.value = x.split(',').join(', '); op.value = o; b.value = y.split(',').join(', '); render();
   }));
   render();
 })();
+
+// ---------- broadcast explorer ----------
+(function () {
+  const view = document.getElementById('bc-view'), out = document.getElementById('bc-readout');
+  if (!view) return;
+  const BIG = [[1, 2, 3], [4, 5, 6], [7, 8, 9]];
+  const CASES = {
+    row:    { A: BIG, sa: [3, 3], B: [10, 20, 30], sb: [3], note: 'One value per <b>column</b>, copied down every row. This is how a bias is added.' },
+    col:    { A: BIG, sa: [3, 3], B: [[100], [200], [300]], sb: [3, 1], note: 'One value per <b>row</b>, copied across. Think "one number per token".' },
+    outer:  { A: [[0], [10], [20]], sa: [3, 1], B: [[1, 2, 3]], sb: [1, 3], note: '<b>Both</b> stretch: every row value meets every column value, and a full grid comes out.' },
+    scalar: { A: BIG, sa: [3, 3], B: 100, sb: [], note: 'A single number has shape (). Padded on the left it becomes (1, 1), and it stretches everywhere.' },
+    trap:   { A: [1, 2, 3], sa: [3], B: [[10], [20], [30]], sb: [3, 1], note: 'If you meant "add 3 numbers to 3 numbers", this is a <b>silent bug</b>: no error, but 9 numbers come out instead of 3.' },
+    err:    { A: [[1, 2, 3], [4, 5, 6]], sa: [2, 3], B: [10, 20], sb: [2], note: '' }
+  };
+  const show = (sh) => '(' + sh.join(', ') + (sh.length === 1 ? ',' : '') + ')';
+  const to2d = (v, sh) => sh.length === 0 ? [[v]] : sh.length === 1 ? [v] : v;
+  const pad = (sh) => { const p = sh.slice(); while (p.length < 2) p.unshift(1); return p; };
+  function table(M, rows, cols, src, cls) {
+    let h = '<table>';
+    for (let i = 0; i < rows; i++) {
+      h += '<tr>';
+      for (let j = 0; j < cols; j++) {
+        const si = src[0] === 1 ? 0 : i, sj = src[1] === 1 ? 0 : j;
+        const ghost = (src[0] === 1 && i > 0) || (src[1] === 1 && j > 0);
+        h += `<td class="${ghost ? 'ghost' : ''} ${cls || ''}">${M[si][sj]}</td>`;
+      }
+      h += '</tr>';
+    }
+    return h + '</table>';
+  }
+  function render(key) {
+    document.querySelectorAll('#bc-presets button').forEach(b => b.classList.toggle('sel', b.dataset.c === key));
+    const c = CASES[key], pa = pad(c.sa), pb = pad(c.sb);
+    const lines = [];
+    const w = Math.max(c.sa.length, c.sb.length, 2);
+    lines.push(`A: ${show(c.sa)}  →  padded on the left: ${show(pa)}`);
+    lines.push(`B: ${show(c.sb)}  →  padded on the left: ${show(pb)}`);
+    const res = [];
+    for (let k = 0; k < 2; k++) {
+      const x = pa[k], y = pb[k];
+      if (x === y || x === 1 || y === 1) res.push(Math.max(x, y));
+      else {
+        view.innerHTML = '';
+        out.innerHTML = lines.join('<br>') + `<br>Compare column ${k + 1}: ${x} vs ${y}. Not equal, and neither is 1. <span class="bad">Error.</span><br>Fix: if you meant one value per row, make B a column with shape (2, 1).`;
+        return;
+      }
+    }
+    const A2 = to2d(c.A, c.sa), B2 = to2d(c.B, c.sb);
+    const R = [];
+    for (let i = 0; i < res[0]; i++) {
+      R.push([]);
+      for (let j = 0; j < res[1]; j++) R[i].push(A2[pa[0] === 1 ? 0 : i][pa[1] === 1 ? 0 : j] + B2[pb[0] === 1 ? 0 : i][pb[1] === 1 ? 0 : j]);
+    }
+    const cap = (t) => `<div class="cap">${t}</div>`;
+    view.innerHTML =
+      `<div>${table(A2, res[0], res[1], pa)}${cap('A ' + show(c.sa))}</div><span class="op">+</span>` +
+      `<div>${table(B2, res[0], res[1], pb)}${cap('B ' + show(c.sb))}</div><span class="op">=</span>` +
+      `<div>${table(R, res[0], res[1], [res[0], res[1]], 'out')}${cap('result ' + show(res))}</div>`;
+    out.innerHTML = lines.join('<br>') + `<br>Compare: ${pa[0]} vs ${pb[0]}, ${pa[1]} vs ${pb[1]}. Each pair is equal or has a 1, so it works. Result: <b>${show(res)}</b><br>${c.note}`;
+  }
+  document.querySelectorAll('#bc-presets button').forEach(b => b.addEventListener('click', () => render(b.dataset.c)));
+  render('row');
+})();
+
+// ---------- axis explorer ----------
+(function () {
+  const view = document.getElementById('ax-view'), out = document.getElementById('ax-readout');
+  if (!view) return;
+  const M = [[3, 1, 4, 1], [5, 9, 2, 6], [5, 3, 5, 8]];
+  let op = 'sum', ax = '1';
+  const keep = document.getElementById('ax-keep');
+  const fmt = (x) => Number.isInteger(x) ? String(x) : x.toFixed(2).replace(/0$/, '');
+  function reduce(vals) {
+    if (op === 'sum') return { v: vals.reduce((a, b) => a + b, 0) };
+    if (op === 'mean') return { v: vals.reduce((a, b) => a + b, 0) / vals.length };
+    let k = 0; vals.forEach((x, i) => { if (x > vals[k]) k = i; });
+    return op === 'max' ? { v: vals[k], at: k } : { v: k, at: k };
+  }
+  function render() {
+    document.querySelectorAll('#ax-ops button').forEach(b => b.classList.toggle('sel', b.dataset.op === op));
+    document.querySelectorAll('#ax-axes button').forEach(b => b.classList.toggle('sel', b.dataset.ax === ax));
+    const win = new Set();
+    let h = '<table>', shape, vals, words;
+    if (ax === '0') {
+      const r = [0, 1, 2, 3].map(j => reduce(M.map(row => row[j])));
+      r.forEach((x, j) => { if (x.at !== undefined) win.add(x.at + ',' + j); });
+      M.forEach((row, i) => { h += '<tr>' + row.map((x, j) => `<td class="${win.has(i + ',' + j) ? 'win' : ''}">${x}</td>`).join('') + '</tr>'; });
+      h += '<tr>' + r.map(x => `<td class="out">${fmt(x.v)}</td>`).join('') + '</tr>';
+      vals = r.map(x => fmt(x.v)); shape = keep.checked ? '(1, 4)' : '(4,)';
+      words = 'Down each column. The 3 rows disappear' + (keep.checked ? ', but keepdims leaves a 1 in their place.' : '.');
+      out.innerHTML = `M.${op}(axis=0${keep.checked ? ', keepdims=True' : ''}) → ${keep.checked ? '[[' + vals.join(', ') + ']]' : '[' + vals.join(', ') + ']'}<br>Shape (3, 4) → <b>${shape}</b>. ${words}`;
+    } else if (ax === '1') {
+      const r = M.map(row => reduce(row));
+      r.forEach((x, i) => { if (x.at !== undefined) win.add(i + ',' + x.at); });
+      M.forEach((row, i) => { h += '<tr>' + row.map((x, j) => `<td class="${win.has(i + ',' + j) ? 'win' : ''}">${x}</td>`).join('') + `<td class="blank"></td><td class="out">${fmt(r[i].v)}</td></tr>`; });
+      vals = r.map(x => fmt(x.v)); shape = keep.checked ? '(3, 1)' : '(3,)';
+      words = 'Across each row. The 4 columns disappear' + (keep.checked ? ', but keepdims leaves a 1: a column, ready to broadcast back onto M.' : '.');
+      out.innerHTML = `M.${op}(axis=1${keep.checked ? ', keepdims=True' : ''}) → ${keep.checked ? '[' + vals.map(v => '[' + v + ']').join(', ') + ']' : '[' + vals.join(', ') + ']'}<br>Shape (3, 4) → <b>${shape}</b>. ${words}`;
+    } else {
+      const flat = M.flat(), r = reduce(flat);
+      if (r.at !== undefined) win.add(Math.floor(r.at / 4) + ',' + (r.at % 4));
+      M.forEach((row, i) => { h += '<tr>' + row.map((x, j) => `<td class="${win.has(i + ',' + j) ? 'win' : ''}">${x}</td>`).join('') + '</tr>'; });
+      shape = keep.checked ? '(1, 1)' : '()';
+      const extra = op === 'argmax' ? ' (position 5 when the grid is read left to right, top to bottom: row 1, column 1)' : '';
+      out.innerHTML = `M.${op}(${keep.checked ? 'keepdims=True' : ''}) → ${keep.checked ? '[[' + fmt(r.v) + ']]' : fmt(r.v)}${extra}<br>Shape (3, 4) → <b>${shape}</b>. Every axis disappears: one number for the whole block.`;
+    }
+    view.innerHTML = `<div>${h}</table><div class="cap">M, shape (3, 4)</div></div>`;
+  }
+  document.querySelectorAll('#ax-ops button').forEach(b => b.addEventListener('click', () => { op = b.dataset.op; render(); }));
+  document.querySelectorAll('#ax-axes button').forEach(b => b.addEventListener('click', () => { ax = b.dataset.ax; render(); }));
+  keep.addEventListener('change', render);
+  render();
+})();
+
 </script>
 </body>
 </html>

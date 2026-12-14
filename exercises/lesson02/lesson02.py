@@ -63,7 +63,7 @@ def broadcast_shape(a, b):
 
 
 # ---------------------------------------------------------------------------
-# PART 4: Lesson 1's network, in NumPy, for a whole batch (notes section 12)
+# PART 4: Lesson 1's network, in NumPy, for a whole batch (notes section 14)
 # ---------------------------------------------------------------------------
 W1 = np.array([[0.5, -1.0], [0.2, 0.3], [-0.1, 0.4]])   # (3, 2)
 b1 = np.array([0.1, -0.2])                               # (2,)
@@ -93,22 +93,48 @@ def ffn_output_shape():
 
 
 # ---------------------------------------------------------------------------
-# PART 5: Speed race (notes section 13)
+# PART 5: Axes and rearranging (notes sections 12 and 13). NumPy, no loops.
 # ---------------------------------------------------------------------------
-def python_matmul(A, B):
-    """A and B are lists of lists (A is m x k, B is k x n). Return A @ B as a list of
-    lists, using only Python loops. Three nested loops: rows of A, columns of B, then k."""
-    # TODO 5
+def row_shares(M):
+    """Divide each row of M by its own total, so every row adds up to 1.
+    M has shape (rows, cols); return the same shape. Hint: keepdims (section 12).
+    Make sure it's right for a SQUARE matrix too: that's where the silent bug hides."""
+    # TODO 5a
+    raise NotImplementedError
+
+
+def next_tokens(logits):
+    """logits has shape (batch, vocab): one score per word, for each request.
+    Return the ID of the highest-scoring word for each request, shape (batch,)."""
+    # TODO 5b
+    raise NotImplementedError
+
+
+def split_heads(X, n_heads):
+    """X has shape (B, T, D). Cut each token's D numbers into n_heads groups and move
+    the heads axis in front of the tokens axis. Return shape (B, n_heads, T, D // n_heads).
+    Hint: reshape, then transpose (section 13)."""
+    # TODO 5c
     raise NotImplementedError
 
 
 # ---------------------------------------------------------------------------
-# PART 6: Explain it like an interview (no code)
+# PART 6: Speed race (notes section 15)
+# ---------------------------------------------------------------------------
+def python_matmul(A, B):
+    """A and B are lists of lists (A is m x k, B is k x n). Return A @ B as a list of
+    lists, using only Python loops. Three nested loops: rows of A, columns of B, then k."""
+    # TODO 6
+    raise NotImplementedError
+
+
+# ---------------------------------------------------------------------------
+# PART 7: Explain it like an interview (no code)
 # ---------------------------------------------------------------------------
 # In 3-5 sentences, YOUR OWN WORDS, using shapes: what happens to the shapes in
 # X @ W when you serve 64 users instead of 1, and why does that make each user cheaper?
 MY_EXPLANATION = """
-TODO 6: write here
+TODO 7: write here
 """
 
 
@@ -158,11 +184,20 @@ if __name__ == "__main__":
     print("\n-- Part 4: NumPy network --")
     _check("relu works on a whole array", lambda: np.array_equal(relu(np.array([[-2.0, 3.0], [0.5, -0.1]])), np.array([[0.0, 3.0], [0.5, 0.0]])))
     _check("forward([[1,2,3]]) == [[1.0]]  (same as Lesson 1)", lambda: np.allclose(forward(np.array([[1.0, 2.0, 3.0]])), [[1.0]]))
-    _check("forward on a batch of 2 == [[1.0], [2.6]]  (section 12)", lambda: np.allclose(forward(np.array([[1.0, 2.0, 3.0], [3.0, 1.0, 0.0]])), [[1.0], [2.6]]))
+    _check("forward on a batch of 2 == [[1.0], [2.6]]  (section 14)", lambda: np.allclose(forward(np.array([[1.0, 2.0, 3.0], [3.0, 1.0, 0.0]])), [[1.0], [2.6]]))
     _check("forward keeps the batch: 5 inputs -> shape (5, 1)", lambda: forward(np.random.randn(5, 3)).shape == (5, 1))
     _check("(4,10,768) @ (768,3072) shape", lambda: tuple(ffn_output_shape()) == (4, 10, 3072))
 
-    print("\n-- Part 5: speed race --")
+    print("\n-- Part 5: axes and rearranging --")
+    _S = np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 9.0]])
+    _check("row_shares: every row adds up to 1", lambda: np.allclose(row_shares(np.array([[3.0, 1, 4, 1], [5, 9, 2, 6], [5, 3, 5, 8]])).sum(axis=1), 1))
+    _check("row_shares on a square matrix: first row == [1/6, 2/6, 3/6]", lambda: np.allclose(row_shares(_S)[0], [1 / 6, 2 / 6, 3 / 6]))
+    _check("next_tokens picks [3, 1, 4] for the notes' logits", lambda: np.array_equal(next_tokens(np.array([[2.0, 0.1, -1.0, 3.5, 0.0], [0.3, 4.2, 1.1, 0.0, -2.0], [1.0, 1.0, 0.5, 0.2, 2.5]])), [3, 1, 4]))
+    _X = np.random.randn(2, 5, 768)
+    _check("split_heads: (2, 5, 768) with 12 heads -> (2, 12, 5, 64)", lambda: split_heads(_X, 12).shape == (2, 12, 5, 64))
+    _check("split_heads puts the right numbers in each head", lambda: np.array_equal(split_heads(_X, 12)[1, 3, 4], _X[1, 4, 3 * 64:4 * 64]))
+
+    print("\n-- Part 6: speed race --")
 
     def _race():
         n = 150
@@ -183,7 +218,7 @@ if __name__ == "__main__":
     _check("python_matmul gives the same answer as NumPy", lambda: np.allclose(np.array(python_matmul([[1, 2, 3], [3, 1, 0]], W1.tolist())), [[0.6, 0.8], [1.7, -2.7]]))
     _check("speed race (same answers, then timing)", _race)
 
-    print("\n-- Part 6: explanation --")
+    print("\n-- Part 7: explanation --")
 
     def _explained():
         if "TODO" in MY_EXPLANATION:

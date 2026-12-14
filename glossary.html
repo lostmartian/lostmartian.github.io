@@ -24,7 +24,6 @@
   <span class="spacer"></span>
   <a href="plan-week-01.html">Week 1 plan</a>
   <a href="glossary.html"><b>Glossary</b></a>
-  <a href="exercises.html">Exercises</a>
 </nav>
 <div class="wrap">
   <header class="hero">
@@ -43,6 +42,10 @@
       <dt>Activation function</dt>
       <dd>A simple bend applied to each neuron&#x27;s output, such as ReLU (negatives become 0) or sigmoid (squash to 0–1). Without it, stacked layers collapse into one straight-line function.<span class="glinks">Learn it: <a href="lesson-01-neural-networks.html#n3">Lesson 1 §3</a></span></dd>
     </div>
+    <div class="gterm" data-search="argmax the position of the biggest number, not the number itself. logits.argmax(axis=-1) gives one token id per request: greedy decoding.">
+      <dt>argmax</dt>
+      <dd>The position of the biggest number, not the number itself. logits.argmax(axis=-1) gives one token ID per request: greedy decoding.<span class="glinks">Learn it: <a href="lesson-02-matrices-numpy.html#m12">Lesson 2 §12</a></span></dd>
+    </div>
     <div class="gterm" data-search="attention a way for each word to look at every other word and pull in information from the relevant ones, using a weighted average. the core idea of the transformer.">
       <dt>Attention</dt>
       <dd>A way for each word to look at every other word and pull in information from the relevant ones, using a weighted average. The core idea of the Transformer.<span class="glinks">Learn it: <a href="lesson-05-attention.html#s5">Lesson 5 §5–6</a></span></dd>
@@ -53,7 +56,7 @@
     </div>
     <div class="gterm" data-search="axis one direction of a tensor. in a matrix, axis 0 runs down the rows and axis 1 across the columns. in numpy, sum(axis=0) makes axis 0 disappear.">
       <dt>Axis</dt>
-      <dd>One direction of a tensor. In a matrix, axis 0 runs down the rows and axis 1 across the columns. In NumPy, sum(axis=0) makes axis 0 disappear.<span class="glinks">Learn it: <a href="lesson-02-matrices-numpy.html#m2">Lesson 2 §2</a> · <a href="lesson-02-matrices-numpy.html#m11">Lesson 2 §11</a></span></dd>
+      <dd>One direction of a tensor. In a matrix, axis 0 runs down the rows and axis 1 across the columns. In NumPy, sum(axis=0) makes axis 0 disappear.<span class="glinks">Learn it: <a href="lesson-02-matrices-numpy.html#m2">Lesson 2 §2</a> · <a href="lesson-02-matrices-numpy.html#m12">Lesson 2 §12</a></span></dd>
     </div>
     <div class="gterm" data-search="backpropagation the efficient way to compute every parameter&#x27;s gradient: after the forward pass and the loss, walk backwards through the layers with the chain rule.">
       <dt>Backpropagation</dt>
@@ -79,6 +82,10 @@
       <dt>Compute-bound</dt>
       <dd>Limited by how fast the chip can do math. Prefill is compute-bound.<span class="glinks">Learn it: <a href="lesson-06-kv-cache.html#b6">Lesson 6 §6</a></span></dd>
     </div>
+    <div class="gterm" data-search="concatenate and stack joining blocks of numbers: concatenate joins along an existing axis (a cache growing by one token), stack along a new axis (requests becoming a batch). both copy everything.">
+      <dt>Concatenate and stack</dt>
+      <dd>Joining blocks of numbers: concatenate joins along an existing axis (a cache growing by one token), stack along a new axis (requests becoming a batch). Both copy everything.<span class="glinks">Learn it: <a href="lesson-02-matrices-numpy.html#m13">Lesson 2 §13</a></span></dd>
+    </div>
     <div class="gterm" data-search="cross-attention attention where the questions (q) come from one sequence and the keys and values (k, v) from another, e.g. the german decoder looking at the english encoder.">
       <dt>Cross-attention</dt>
       <dd>Attention where the questions (Q) come from one sequence and the keys and values (K, V) from another, e.g. the German decoder looking at the English encoder.<span class="glinks">Learn it: <a href="lesson-05-attention.html#s11">Lesson 5 §11</a></span></dd>
@@ -97,7 +104,7 @@
     </div>
     <div class="gterm" data-search="dtype the number format of an array, such as float32 (4 bytes) or float16 (2 bytes). decides memory: bytes = number of values x bytes per value.">
       <dt>dtype</dt>
-      <dd>The number format of an array, such as float32 (4 bytes) or float16 (2 bytes). Decides memory: bytes = number of values x bytes per value.<span class="glinks">Learn it: <a href="lesson-02-matrices-numpy.html#m13">Lesson 2 §13</a></span></dd>
+      <dd>The number format of an array, such as float32 (4 bytes) or float16 (2 bytes). Decides memory: bytes = number of values x bytes per value.<span class="glinks">Learn it: <a href="lesson-02-matrices-numpy.html#m15">Lesson 2 §15</a></span></dd>
     </div>
     <div class="gterm" data-search="element-wise operation the same operation applied to each number separately, or to matching pairs, like relu or a * b. not the same as matrix multiplication (a @ b).">
       <dt>Element-wise operation</dt>
@@ -147,6 +154,10 @@
       <dt>Inference</dt>
       <dd>Using a trained model, with its weights frozen, to answer real requests. Forward passes only. The focus of this course.<span class="glinks">Learn it: <a href="lesson-01-neural-networks.html#n1">Lesson 1 §1</a> · <a href="lesson-01-neural-networks.html#n11">Lesson 1 §11</a></span></dd>
     </div>
+    <div class="gterm" data-search="keepdims an option for reductions that keeps the squashed axis as size 1, e.g. (3, 4) summed over axis 1 gives (3, 1) instead of (3,), so the result broadcasts back onto the original.">
+      <dt>keepdims</dt>
+      <dd>An option for reductions that keeps the squashed axis as size 1, e.g. (3, 4) summed over axis 1 gives (3, 1) instead of (3,), so the result broadcasts back onto the original.<span class="glinks">Learn it: <a href="lesson-02-matrices-numpy.html#m12">Lesson 2 §12</a></span></dd>
+    </div>
     <div class="gterm" data-search="kv cache stored keys and values of every past token, kept so they aren&#x27;t recomputed at each generation step. grows with every token and is a major user of gpu memory.">
       <dt>KV cache</dt>
       <dd>Stored keys and values of every past token, kept so they aren&#x27;t recomputed at each generation step. Grows with every token and is a major user of GPU memory.<span class="glinks">Learn it: <a href="lesson-06-kv-cache.html#b5">Lesson 6 §5</a></span></dd>
@@ -170,6 +181,10 @@
     <div class="gterm" data-search="loss one number measuring how wrong the network&#x27;s output is. training tries to make it small.">
       <dt>Loss</dt>
       <dd>One number measuring how wrong the network&#x27;s output is. Training tries to make it small.<span class="glinks">Learn it: <a href="lesson-01-neural-networks.html#n8">Lesson 1 §8</a></span></dd>
+    </div>
+    <div class="gterm" data-search="mask a block of true/false values marking which numbers to keep or hide, used with np.where. the causal mask hides future tokens in attention.">
+      <dt>Mask</dt>
+      <dd>A block of True/False values marking which numbers to keep or hide, used with np.where. The causal mask hides future tokens in attention.<span class="glinks">Learn it: <a href="lesson-02-matrices-numpy.html#m13">Lesson 2 §13</a> · <a href="lesson-05-attention.html#s10">Lesson 5 §10</a></span></dd>
     </div>
     <div class="gterm" data-search="matrix a grid of numbers with rows and columns. shape (rows, columns), rows first. a layer&#x27;s weights are a matrix; so is a batch of inputs.">
       <dt>Matrix</dt>
@@ -197,7 +212,7 @@
     </div>
     <div class="gterm" data-search="numpy the standard python library for fast math on arrays. runs its loops in compiled code, often thousands of times faster than python loops.">
       <dt>NumPy</dt>
-      <dd>The standard Python library for fast math on arrays. Runs its loops in compiled code, often thousands of times faster than Python loops.<span class="glinks">Learn it: <a href="lesson-02-matrices-numpy.html#m10">Lesson 2 §10</a> · <a href="lesson-02-matrices-numpy.html#m13">Lesson 2 §13</a></span></dd>
+      <dd>The standard Python library for fast math on arrays. Runs its loops in compiled code, often thousands of times faster than Python loops.<span class="glinks">Learn it: <a href="lesson-02-matrices-numpy.html#m10">Lesson 2 §10</a> · <a href="lesson-02-matrices-numpy.html#m15">Lesson 2 §15</a></span></dd>
     </div>
     <div class="gterm" data-search="parameters all the adjustable numbers in a network (weights and biases). their count sets the model&#x27;s size: &quot;8b&quot; means 8 billion. memory for weights = parameters × bytes per parameter.">
       <dt>Parameters</dt>
@@ -215,9 +230,17 @@
       <dt>Query, Key, Value (Q, K, V)</dt>
       <dd>Three vectors made from each token for attention. Query: what am I looking for? Key: what do I offer? Value: the information I hand over.<span class="glinks">Learn it: <a href="lesson-05-attention.html#s5">Lesson 5 §5–6</a></span></dd>
     </div>
+    <div class="gterm" data-search="reduction an operation that squashes one direction of numbers into a single number: sum, mean, max, argmax. the axis argument picks the direction, and that axis disappears from the shape.">
+      <dt>Reduction</dt>
+      <dd>An operation that squashes one direction of numbers into a single number: sum, mean, max, argmax. The axis argument picks the direction, and that axis disappears from the shape.<span class="glinks">Learn it: <a href="lesson-02-matrices-numpy.html#m12">Lesson 2 §12</a></span></dd>
+    </div>
     <div class="gterm" data-search="relu activation function max(0, z): negatives become 0, positives pass through.">
       <dt>ReLU</dt>
       <dd>Activation function max(0, z): negatives become 0, positives pass through.<span class="glinks">Learn it: <a href="lesson-01-neural-networks.html#n3">Lesson 1 §3</a></span></dd>
+    </div>
+    <div class="gterm" data-search="reshape regrouping the same numbers into a new shape with the same total count, reading left to right, top to bottom. not the same as transpose.">
+      <dt>Reshape</dt>
+      <dd>Regrouping the same numbers into a new shape with the same total count, reading left to right, top to bottom. Not the same as transpose.<span class="glinks">Learn it: <a href="lesson-02-matrices-numpy.html#m13">Lesson 2 §13</a></span></dd>
     </div>
     <div class="gterm" data-search="residual connection adding a layer&#x27;s input back onto its output (x + f(x)), so each layer only learns an edit and deep stacks stay trainable.">
       <dt>Residual connection</dt>
@@ -274,6 +297,10 @@
     <div class="gterm" data-search="vector a list of numbers, like [0.9, 0.4, 0.8]. describes one thing: a movie, a token, one user&#x27;s input. shape (n,).">
       <dt>Vector</dt>
       <dd>A list of numbers, like [0.9, 0.4, 0.8]. Describes one thing: a movie, a token, one user&#x27;s input. Shape (n,).<span class="glinks">Learn it: <a href="lesson-02-matrices-numpy.html#m2">Lesson 2 §2</a></span></dd>
+    </div>
+    <div class="gterm" data-search="view (vs copy) a new shape or ordering laid over the same numbers in memory, with nothing copied. reshape, transpose, slicing and broadcasting usually give views; concatenate and stack make copies.">
+      <dt>View (vs copy)</dt>
+      <dd>A new shape or ordering laid over the same numbers in memory, with nothing copied. Reshape, transpose, slicing and broadcasting usually give views; concatenate and stack make copies.<span class="glinks">Learn it: <a href="lesson-02-matrices-numpy.html#m13">Lesson 2 §13</a></span></dd>
     </div>
     <div class="gterm" data-search="weight a number that says how much one input matters to one neuron. a type of parameter.">
       <dt>Weight</dt>

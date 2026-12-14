@@ -12,7 +12,7 @@ import html, io, keyword, subprocess, token, tokenize
 # (lesson number, title, notes page, section anchor of the exercise, what it needs)
 EXERCISES = [
     (1, "A neural network from scratch", "lesson-01-neural-networks.html", "n13", "Plain Python, nothing to install"),
-    (2, "Shapes, matrix multiplication and NumPy", "lesson-02-matrices-numpy.html", "m14", "NumPy (set up in Lesson 2 §10)"),
+    (2, "Shapes, matrix multiplication and NumPy", "lesson-02-matrices-numpy.html", "m16", "NumPy (set up in Lesson 2 §10)"),
     (6, "Attention and the KV cache", "lesson-06-kv-cache.html", "b10", "Plain Python, nothing to install"),
 ]
 
