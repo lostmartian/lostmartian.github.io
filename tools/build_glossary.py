@@ -56,6 +56,7 @@ TERMS = [
     ("Transformer", "The architecture from Attention Is All You Need: layers of attention and feed-forward networks with residuals and normalisation. Every modern LLM is one.", [("Lesson 5", D5)]),
     ("Vanishing gradient", "When a gradient shrinks towards zero as it passes back through many steps or layers, so early parts can't learn. A key weakness of RNNs.", [("Lesson 5 §1", D5 + "#s1")]),
     ("Weight", "A number that says how much one input matters to one neuron. A type of parameter.", [("Lesson 1 §2", D1 + "#n2")]),
+    ("@ (matrix multiplication symbol)", "Python and NumPy's symbol for matrix multiplication: X @ W. Not used for element-wise multiplying, which is *. Papers usually write no symbol at all: XW written side by side means the same thing.", [("Lesson 2 §4", D2 + "#m4")]),
     ("Vector", "A list of numbers, like [0.9, 0.4, 0.8]. Describes one thing: a movie, a token, one user's input. Shape (n,).", [("Lesson 2 §2", D2 + "#m2")]),
     ("Matrix", "A grid of numbers with rows and columns. Shape (rows, columns), rows first. A layer's weights are a matrix; so is a batch of inputs.", [("Lesson 2 §2", D2 + "#m2")]),
     ("Tensor", "The general word for a block of numbers with any number of axes: a vector is 1-D, a matrix 2-D, a stack of matrices 3-D. LLM activations are usually (batch, tokens, hidden size).", [("Lesson 2 §2", D2 + "#m2")]),
