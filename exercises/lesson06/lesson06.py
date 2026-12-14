@@ -1,12 +1,12 @@
 """
-Day 6 exercise: Attention + KV cache
-====================================
+Lesson 6 exercise: Attention + KV cache
+============================================================
 Plain Python only, no installs. Run with:
 
-    python3 day06.py
+    python3 lesson06.py
 
 Fill in every TODO. The checks at the bottom print ✅ or ❌.
-When you're done, tell Claude: "check day 6".
+When you're done, tell Claude: "check lesson 6".
 (Don't look things up for Part 1. Use your notes and think!)
 """
 

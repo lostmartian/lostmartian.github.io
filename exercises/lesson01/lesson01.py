@@ -1,14 +1,14 @@
 """
-Day 1 exercise: a neural network from scratch, in plain Python
-==============================================================
+Lesson 1 exercise: a neural network from scratch, in plain Python
+============================================================
 Nothing to install. Run with:
 
-    python3 day01.py
+    python3 lesson01.py
 
 Fill in every TODO. The checks at the bottom print a pass or fail line for each part.
-When you're done, tell Claude: "check day 1".
-Use only plain Python (lists, loops, math). No NumPy today: tomorrow is NumPy day,
-and writing the loops yourself once is what makes tomorrow click.
+When you're done, tell Claude: "check lesson 1".
+Use only plain Python (lists, loops, math). No NumPy yet: Lesson 2 (tonight) is NumPy,
+and writing the loops yourself once is what makes Lesson 2 click.
 """
 
 import math

@@ -1,12 +1,12 @@
 # Exercises
 
-One folder per day. Write your code here: Claude can read and run these files
-directly, so just say **"check day N"** instead of copy-pasting.
+One folder per lesson. Write your code here: Claude can read and run these files
+directly, so just say **"check lesson N"** instead of copy-pasting.
 
-| Day | Folder | Needs |
-|-----|--------|-------|
-| 1 (Sun 13 Dec) | `day01/` | plain Python 3 |
-| 6 (Fri 18 Dec) | `day06/` | plain Python 3 |
+| Lesson | When | Folder | Needs |
+|--------|------|--------|-------|
+| 1 | Mon 14 Dec, morning | `lesson01/` | plain Python 3 |
+| 6 | Wed 16 Dec, night | `lesson06/` | plain Python 3 |
 
-- Week 1 runs on your Mac's CPU. From Day 2 we'll use NumPy (about 40 MB, installed into a small project-only environment).
+- Week 1 runs on your Mac's CPU. From Lesson 2 we use NumPy (about 40 MB, installed into a small project-only environment).
 - Later GPU weeks: Google Colab or Modal. Results and code still come back into this folder.

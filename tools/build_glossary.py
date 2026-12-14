@@ -2,59 +2,59 @@
 Usage (from the repo root): python3 tools/build_glossary.py glossary.html"""
 import html, sys
 
-D1 = "day-01-neural-networks.html"
-D5 = "day-05-attention.html"
-D6 = "day-06-kv-cache.html"
+D1 = "lesson-01-neural-networks.html"
+D5 = "lesson-05-attention.html"
+D6 = "lesson-06-kv-cache.html"
 
 # (term, definition, [(link text, href)])
 TERMS = [
-    ("Activation function", "A simple bend applied to each neuron's output, such as ReLU (negatives become 0) or sigmoid (squash to 0–1). Without it, stacked layers collapse into one straight-line function.", [("Day 1 §3", D1 + "#n3")]),
-    ("Attention", "A way for each word to look at every other word and pull in information from the relevant ones, using a weighted average. The core idea of the Transformer.", [("Day 5 §5–6", D5 + "#s5")]),
-    ("Autoregressive", "Generating one piece at a time and feeding each new piece back in as input for the next. LLMs write text this way, one token at a time.", [("Day 6 §2", D6 + "#b2")]),
-    ("Backpropagation", "The efficient way to compute every parameter's gradient: after the forward pass and the loss, walk backwards through the layers with the chain rule.", [("Day 1 §10", D1 + "#n10")]),
-    ("Batch", "Several inputs processed together in one forward pass, sharing the same weights. The weights are read once for the whole batch, which makes each input cheaper.", [("Day 1 §7", D1 + "#n7")]),
-    ("Bias", "An extra number added to a neuron's weighted sum, setting its starting point. A type of parameter.", [("Day 1 §2", D1 + "#n2")]),
-    ("Causal mask", "A rule that stops each token from looking at tokens that come after it. Implemented by setting those attention scores to −∞ before softmax.", [("Day 5 §10", D5 + "#s10")]),
-    ("Compute-bound", "Limited by how fast the chip can do math. Prefill is compute-bound.", [("Day 6 §6", D6 + "#b6")]),
-    ("Cross-attention", "Attention where the questions (Q) come from one sequence and the keys and values (K, V) from another, e.g. the German decoder looking at the English encoder.", [("Day 5 §11", D5 + "#s11")]),
-    ("Decode (phase)", "The second phase of generation: producing the answer one token at a time, reading all the weights and the KV cache at every step. Memory-bound.", [("Day 6 §6", D6 + "#b6")]),
-    ("Decoder", "The part of a model that produces output, usually one piece at a time, from what it has been given so far. GPT-style LLMs are decoder-only. Taught properly on Day 3.", [("Day 5 §2", D5 + "#s2"), ("Day 5 §11", D5 + "#s11")]),
-    ("Embedding", "A list of numbers (a vector) that represents a token. Looked up from a big learned table. Similar meanings end up with similar vectors. Taught properly on Day 3.", [("Day 5 §3", D5 + "#s3")]),
-    ("Encoder", "The part of a model that reads an input and turns it into an internal representation: numbers that capture its meaning. Taught properly on Day 3.", [("Day 5 §2", D5 + "#s2")]),
-    ("Feed-forward network (FFN)", "The small two-layer neural network applied to each token separately inside every Transformer block. Holds most of the model's parameters.", [("Day 5 §12", D5 + "#s12")]),
-    ("Forward pass", "Running inputs through every layer, in order, to get an output. Inference consists only of forward passes.", [("Day 1 §5", D1 + "#n5")]),
-    ("GQA (grouped-query attention)", "Several query heads share one key/value head. Shrinks the KV cache a lot, so more users fit on a GPU.", [("Day 5 §9", D5 + "#s9"), ("Day 6 §7", D6 + "#b7")]),
-    ("Gradient", "For one parameter: the slope of the loss with respect to it. It tells you which direction to nudge the parameter, and how strongly, to reduce the loss.", [("Day 1 §9", D1 + "#n9")]),
-    ("Gradient descent", "Training by repeatedly nudging every parameter a small step against its gradient.", [("Day 1 §9", D1 + "#n9")]),
-    ("Hidden layer", "Any layer between the input and the output. You never see its numbers directly.", [("Day 1 §5", D1 + "#n5")]),
-    ("Hidden state", "In an RNN, the running-summary vector it carries from word to word.", [("Day 5 §1", D5 + "#s1")]),
-    ("Inference", "Using a trained model, with its weights frozen, to answer real requests. Forward passes only. The focus of this course.", [("Day 1 §1", D1 + "#n1"), ("Day 1 §11", D1 + "#n11")]),
-    ("KV cache", "Stored keys and values of every past token, kept so they aren't recomputed at each generation step. Grows with every token and is a major user of GPU memory.", [("Day 6 §5", D6 + "#b5")]),
-    ("Layer", "A group of neurons that all read the same inputs. Computing a layer is one matrix multiplication: y = f(xW + b).", [("Day 1 §4", D1 + "#n4")]),
-    ("LayerNorm", "Rescales each token's vector to a standard average and spread, keeping numbers stable through many layers.", [("Day 5 §13", D5 + "#s13")]),
-    ("Learning rate", "How big each gradient-descent step is. Too big and training overshoots or diverges; too small and it crawls.", [("Day 1 §9", D1 + "#n9")]),
-    ("Logits", "The raw output scores of a model, one per possible token, before softmax turns them into probabilities.", [("Day 5 §14", D5 + "#s14")]),
-    ("Loss", "One number measuring how wrong the network's output is. Training tries to make it small.", [("Day 1 §8", D1 + "#n8")]),
-    ("Matrix multiplication (matmul)", "Multiplying grids of numbers by the row-times-column rule. Every layer is one, and it's the bulk of all inference work. Taught properly on Day 2.", [("Day 1 §4", D1 + "#n4")]),
-    ("Memory-bound", "Limited by how fast numbers can be moved from memory, not by the math. Decode is memory-bound.", [("Day 6 §6", D6 + "#b6")]),
-    ("Multi-head attention", "Running several smaller attentions in parallel, each free to focus on a different kind of relationship, then combining them.", [("Day 5 §9", D5 + "#s9")]),
-    ("Neural network", "A function with many adjustable numbers (parameters) that turns input numbers into output numbers through layers of multiply, add and bend.", [("Day 1 §1", D1 + "#n1")]),
-    ("Neuron", "The smallest unit: multiply each input by a weight, add them up with a bias, apply an activation function.", [("Day 1 §2", D1 + "#n2")]),
-    ("Parameters", "All the adjustable numbers in a network (weights and biases). Their count sets the model's size: \"8B\" means 8 billion. Memory for weights = parameters × bytes per parameter.", [("Day 1 §6", D1 + "#n6")]),
-    ("Positional encoding", "Extra numbers added to each token's vector to say where it sits in the sentence, since attention alone ignores order.", [("Day 5 §4", D5 + "#s4")]),
-    ("Prefill", "The first phase of generation: processing the whole prompt in one parallel pass and filling the KV cache. Compute-bound. Sets the time to first token.", [("Day 6 §6", D6 + "#b6")]),
-    ("Query, Key, Value (Q, K, V)", "Three vectors made from each token for attention. Query: what am I looking for? Key: what do I offer? Value: the information I hand over.", [("Day 5 §5–6", D5 + "#s5")]),
-    ("ReLU", "Activation function max(0, z): negatives become 0, positives pass through.", [("Day 1 §3", D1 + "#n3")]),
-    ("Residual connection", "Adding a layer's input back onto its output (x + f(x)), so each layer only learns an edit and deep stacks stay trainable.", [("Day 5 §13", D5 + "#s13")]),
-    ("RNN (recurrent neural network)", "A network that reads a sequence one item at a time, updating a hidden state. Slow (sequential) and forgetful over long distances.", [("Day 5 §1", D5 + "#s1")]),
-    ("Sigmoid", "Activation function 1 / (1 + e^(−z)) that squashes any number into the range 0 to 1.", [("Day 1 §3", D1 + "#n3")]),
-    ("Softmax", "Turns a list of scores into positive weights that add up to 1, giving bigger scores a much bigger share. Taught properly on Day 3.", [("Day 5 §6", D5 + "#s6")]),
-    ("Token", "A chunk of text (a word or part of a word) that the model treats as one unit, with its own ID. Taught properly on Day 3.", [("Day 5 §3", D5 + "#s3")]),
-    ("TTFT and TPOT", "Time to first token (mostly prefill) and time per output token (each decode step). The two main latency numbers in LLM serving.", [("Day 6 §6", D6 + "#b6")]),
-    ("Training", "Finding good parameter values by repeating forward pass, loss, backpropagation and gradient descent over huge amounts of data. Done once per model.", [("Day 1 §11", D1 + "#n11")]),
-    ("Transformer", "The architecture from Attention Is All You Need: layers of attention and feed-forward networks with residuals and normalisation. Every modern LLM is one.", [("Day 5", D5)]),
-    ("Vanishing gradient", "When a gradient shrinks towards zero as it passes back through many steps or layers, so early parts can't learn. A key weakness of RNNs.", [("Day 5 §1", D5 + "#s1")]),
-    ("Weight", "A number that says how much one input matters to one neuron. A type of parameter.", [("Day 1 §2", D1 + "#n2")]),
+    ("Activation function", "A simple bend applied to each neuron's output, such as ReLU (negatives become 0) or sigmoid (squash to 0–1). Without it, stacked layers collapse into one straight-line function.", [("Lesson 1 §3", D1 + "#n3")]),
+    ("Attention", "A way for each word to look at every other word and pull in information from the relevant ones, using a weighted average. The core idea of the Transformer.", [("Lesson 5 §5–6", D5 + "#s5")]),
+    ("Autoregressive", "Generating one piece at a time and feeding each new piece back in as input for the next. LLMs write text this way, one token at a time.", [("Lesson 6 §2", D6 + "#b2")]),
+    ("Backpropagation", "The efficient way to compute every parameter's gradient: after the forward pass and the loss, walk backwards through the layers with the chain rule.", [("Lesson 1 §10", D1 + "#n10")]),
+    ("Batch", "Several inputs processed together in one forward pass, sharing the same weights. The weights are read once for the whole batch, which makes each input cheaper.", [("Lesson 1 §7", D1 + "#n7")]),
+    ("Bias", "An extra number added to a neuron's weighted sum, setting its starting point. A type of parameter.", [("Lesson 1 §2", D1 + "#n2")]),
+    ("Causal mask", "A rule that stops each token from looking at tokens that come after it. Implemented by setting those attention scores to −∞ before softmax.", [("Lesson 5 §10", D5 + "#s10")]),
+    ("Compute-bound", "Limited by how fast the chip can do math. Prefill is compute-bound.", [("Lesson 6 §6", D6 + "#b6")]),
+    ("Cross-attention", "Attention where the questions (Q) come from one sequence and the keys and values (K, V) from another, e.g. the German decoder looking at the English encoder.", [("Lesson 5 §11", D5 + "#s11")]),
+    ("Decode (phase)", "The second phase of generation: producing the answer one token at a time, reading all the weights and the KV cache at every step. Memory-bound.", [("Lesson 6 §6", D6 + "#b6")]),
+    ("Decoder", "The part of a model that produces output, usually one piece at a time, from what it has been given so far. GPT-style LLMs are decoder-only. Taught properly in Lesson 3.", [("Lesson 5 §2", D5 + "#s2"), ("Lesson 5 §11", D5 + "#s11")]),
+    ("Embedding", "A list of numbers (a vector) that represents a token. Looked up from a big learned table. Similar meanings end up with similar vectors. Taught properly in Lesson 3.", [("Lesson 5 §3", D5 + "#s3")]),
+    ("Encoder", "The part of a model that reads an input and turns it into an internal representation: numbers that capture its meaning. Taught properly in Lesson 3.", [("Lesson 5 §2", D5 + "#s2")]),
+    ("Feed-forward network (FFN)", "The small two-layer neural network applied to each token separately inside every Transformer block. Holds most of the model's parameters.", [("Lesson 5 §12", D5 + "#s12")]),
+    ("Forward pass", "Running inputs through every layer, in order, to get an output. Inference consists only of forward passes.", [("Lesson 1 §5", D1 + "#n5")]),
+    ("GQA (grouped-query attention)", "Several query heads share one key/value head. Shrinks the KV cache a lot, so more users fit on a GPU.", [("Lesson 5 §9", D5 + "#s9"), ("Lesson 6 §7", D6 + "#b7")]),
+    ("Gradient", "For one parameter: the slope of the loss with respect to it. It tells you which direction to nudge the parameter, and how strongly, to reduce the loss.", [("Lesson 1 §9", D1 + "#n9")]),
+    ("Gradient descent", "Training by repeatedly nudging every parameter a small step against its gradient.", [("Lesson 1 §9", D1 + "#n9")]),
+    ("Hidden layer", "Any layer between the input and the output. You never see its numbers directly.", [("Lesson 1 §5", D1 + "#n5")]),
+    ("Hidden state", "In an RNN, the running-summary vector it carries from word to word.", [("Lesson 5 §1", D5 + "#s1")]),
+    ("Inference", "Using a trained model, with its weights frozen, to answer real requests. Forward passes only. The focus of this course.", [("Lesson 1 §1", D1 + "#n1"), ("Lesson 1 §11", D1 + "#n11")]),
+    ("KV cache", "Stored keys and values of every past token, kept so they aren't recomputed at each generation step. Grows with every token and is a major user of GPU memory.", [("Lesson 6 §5", D6 + "#b5")]),
+    ("Layer", "A group of neurons that all read the same inputs. Computing a layer is one matrix multiplication: y = f(xW + b).", [("Lesson 1 §4", D1 + "#n4")]),
+    ("LayerNorm", "Rescales each token's vector to a standard average and spread, keeping numbers stable through many layers.", [("Lesson 5 §13", D5 + "#s13")]),
+    ("Learning rate", "How big each gradient-descent step is. Too big and training overshoots or diverges; too small and it crawls.", [("Lesson 1 §9", D1 + "#n9")]),
+    ("Logits", "The raw output scores of a model, one per possible token, before softmax turns them into probabilities.", [("Lesson 5 §14", D5 + "#s14")]),
+    ("Loss", "One number measuring how wrong the network's output is. Training tries to make it small.", [("Lesson 1 §8", D1 + "#n8")]),
+    ("Matrix multiplication (matmul)", "Multiplying grids of numbers by the row-times-column rule. Every layer is one, and it's the bulk of all inference work. Taught properly in Lesson 2.", [("Lesson 1 §4", D1 + "#n4")]),
+    ("Memory-bound", "Limited by how fast numbers can be moved from memory, not by the math. Decode is memory-bound.", [("Lesson 6 §6", D6 + "#b6")]),
+    ("Multi-head attention", "Running several smaller attentions in parallel, each free to focus on a different kind of relationship, then combining them.", [("Lesson 5 §9", D5 + "#s9")]),
+    ("Neural network", "A function with many adjustable numbers (parameters) that turns input numbers into output numbers through layers of multiply, add and bend.", [("Lesson 1 §1", D1 + "#n1")]),
+    ("Neuron", "The smallest unit: multiply each input by a weight, add them up with a bias, apply an activation function.", [("Lesson 1 §2", D1 + "#n2")]),
+    ("Parameters", "All the adjustable numbers in a network (weights and biases). Their count sets the model's size: \"8B\" means 8 billion. Memory for weights = parameters × bytes per parameter.", [("Lesson 1 §6", D1 + "#n6")]),
+    ("Positional encoding", "Extra numbers added to each token's vector to say where it sits in the sentence, since attention alone ignores order.", [("Lesson 5 §4", D5 + "#s4")]),
+    ("Prefill", "The first phase of generation: processing the whole prompt in one parallel pass and filling the KV cache. Compute-bound. Sets the time to first token.", [("Lesson 6 §6", D6 + "#b6")]),
+    ("Query, Key, Value (Q, K, V)", "Three vectors made from each token for attention. Query: what am I looking for? Key: what do I offer? Value: the information I hand over.", [("Lesson 5 §5–6", D5 + "#s5")]),
+    ("ReLU", "Activation function max(0, z): negatives become 0, positives pass through.", [("Lesson 1 §3", D1 + "#n3")]),
+    ("Residual connection", "Adding a layer's input back onto its output (x + f(x)), so each layer only learns an edit and deep stacks stay trainable.", [("Lesson 5 §13", D5 + "#s13")]),
+    ("RNN (recurrent neural network)", "A network that reads a sequence one item at a time, updating a hidden state. Slow (sequential) and forgetful over long distances.", [("Lesson 5 §1", D5 + "#s1")]),
+    ("Sigmoid", "Activation function 1 / (1 + e^(−z)) that squashes any number into the range 0 to 1.", [("Lesson 1 §3", D1 + "#n3")]),
+    ("Softmax", "Turns a list of scores into positive weights that add up to 1, giving bigger scores a much bigger share. Taught properly in Lesson 3.", [("Lesson 5 §6", D5 + "#s6")]),
+    ("Token", "A chunk of text (a word or part of a word) that the model treats as one unit, with its own ID. Taught properly in Lesson 3.", [("Lesson 5 §3", D5 + "#s3")]),
+    ("TTFT and TPOT", "Time to first token (mostly prefill) and time per output token (each decode step). The two main latency numbers in LLM serving.", [("Lesson 6 §6", D6 + "#b6")]),
+    ("Training", "Finding good parameter values by repeating forward pass, loss, backpropagation and gradient descent over huge amounts of data. Done once per model.", [("Lesson 1 §11", D1 + "#n11")]),
+    ("Transformer", "The architecture from Attention Is All You Need: layers of attention and feed-forward networks with residuals and normalisation. Every modern LLM is one.", [("Lesson 5", D5)]),
+    ("Vanishing gradient", "When a gradient shrinks towards zero as it passes back through many steps or layers, so early parts can't learn. A key weakness of RNNs.", [("Lesson 5 §1", D5 + "#s1")]),
+    ("Weight", "A number that says how much one input matters to one neuron. A type of parameter.", [("Lesson 1 §2", D1 + "#n2")]),
 ]
 
 TERMS.sort(key=lambda t: t[0].lower())
@@ -95,7 +95,7 @@ page = f'''<!DOCTYPE html>
 </nav>
 <div class="wrap">
   <header class="hero">
-    <span class="tag">Reference · updated as each day is added</span>
+    <span class="tag">Reference · updated as each lesson is added</span>
     <h1>Glossary</h1>
     <p>Every term used in the notes, in one or two plain sentences, with a link to where it's taught. Forgot what something means? Search here first.</p>
   </header>

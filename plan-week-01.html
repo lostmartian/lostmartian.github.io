@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Week 1 Plan · Foundations</title>
+<title>Week 1 Plan · Foundations to a running model</title>
 <link rel="stylesheet" href="assets/style.css?v=10">
 <script src="assets/theme.js?v=10"></script>
 <style>
@@ -15,6 +15,9 @@
   .dayplan h3 { display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; }
   .dayplan h3 .date { font-size: 16px; color: var(--ink-soft); font-family: inherit; }
   .slots { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .slot h4 { margin: 4px 0 6px; font-size: 17px; }
+  .slot .because { margin: 0 0 6px; font-size: 15px; }
+  .slot .checklist { margin: 10px 0 0; }
   .slot { border-radius: 14px; padding: 10px 16px; font-size: 16px; }
   .slot.am { background: var(--yellow-soft); }
   .slot.pm { background: var(--purple-soft); }
@@ -30,138 +33,198 @@
   <span class="spacer"></span>
   <a href="plan-week-01.html"><b>Week 1 plan</b></a>
   <a href="glossary.html">Glossary</a>
-  <a href="day-01-neural-networks.html">Day 1</a>
+  <a href="lesson-01-neural-networks.html">Lesson 1</a>
 </nav>
 
 <div class="wrap">
   <header class="hero">
-    <span class="tag">Week 1 of ~13 · Sun 13 → Sat 19 Dec 2026 · ~4 hours a day</span>
-    <h1>Week 1: Foundations, from zero</h1>
-    <p>This week starts from "what is a neural network?" and ends with how an LLM generates text and why the KV cache exists. Every day builds only on what came before it, and every new word is defined the first time it appears.</p>
+    <span class="tag">Week 1 of 8 · Mon 14 → Sat 19 Dec 2026 · Sunday off</span>
+    <h1>Week 1: Foundations to a running model</h1>
+    <p>This week starts from "what is a neural network?" and ends with a real GPT-2 running in code you wrote, plus the hardware and math that explain its speed. Every lesson builds only on what came before it, and every new word is defined the first time it appears.</p>
   </header>
 
   <h2>The chain of ideas</h2>
-  <p>Each day needs the day before it, so go in order.</p>
+  <p>Each lesson needs the one before it, so go in order.</p>
   <div class="chain">
     <span>Neural networks</span><i>→</i>
     <span>Matrices &amp; NumPy</span><i>→</i>
     <span>Words as numbers</span><i>→</i>
-    <span>Sequences &amp; RNNs</span><i>→</i>
+    <span>RNNs</span><i>→</i>
     <span>The Transformer</span><i>→</i>
-    <span>Generation + KV cache</span><i>→</i>
-    <span>Review + build</span>
+    <span>KV cache</span><i>→</i>
+    <span>GPT-2 in NumPy</span><i>→</i>
+    <span>Sampling</span><i>→</i>
+    <span>Hardware</span><i>→</i>
+    <span>Inference math</span>
   </div>
 
   <div class="callout why">
     <span class="label">Why this order?</span>
-    Inference engineering boils down to one question: <em>"what happens, step by step, when a model answers, and where do the time and memory go?"</em> To follow the Transformer paper you first need to know what a network computes (Day 1), the math language it's written in (Day 2), how text becomes numbers (Day 3) and what problem the Transformer solved (Day 4). Then the paper (Day 5) and how it's run (Day 6) make sense.
+    Inference engineering boils down to one question: <em>"what happens, step by step, when a model answers, and where do the time and memory go?"</em> Lessons 1–6 answer the first half: what a network computes, how text becomes numbers, and how the Transformer generates. Lessons 7–8 make it real with an actual model. Lessons 9–10 answer the second half: where the time and memory go.
   </div>
 
   <h2>How each day works</h2>
   <ul>
-    <li><strong>About 4 hours:</strong> roughly 2 hours of notes in the morning, then 1 more hour of notes plus about 45 minutes of exercise and quiz at night. Each page starts with a "Your 4 hours" box.</li>
-    <li><strong>New words first:</strong> every page opens with the day's new terms in plain words. All terms also live in the <a href="glossary.html">glossary</a>.</li>
-    <li><strong>Optional extras:</strong> videos or articles that match the day are listed at the top of the page. Watch them alongside the notes if you like.</li>
-    <li><strong>Code without copy-pasting:</strong> exercises live in <code>exercises/</code>. Say <em>"check day N"</em> and Claude reads and runs your code. Everything this week runs on your Mac's CPU: plain Python today, then NumPy (about 40 MB) from Monday.</li>
+    <li><strong>Two lessons a weekday, about 8 hours:</strong> one lesson in the morning (about 4 hours), one at night (about 4 hours). Each lesson is the same size and depth as before; only the calendar got faster. Every lesson page opens with a "Your 4 hours" box.</li>
+    <li><strong>Saturday is shorter:</strong> about 5 hours of review, a mock interview and building. Next week's plan arrives Saturday evening.</li>
+    <li><strong>Sunday is completely off.</strong> No notes, no exercises. Resting is when the week settles in.</li>
+    <li><strong>New words first:</strong> every lesson opens with its new terms in plain words. All terms also live in the <a href="glossary.html">glossary</a>.</li>
+    <li><strong>Optional extras:</strong> videos or articles that match the lesson are listed at the top of its page.</li>
+    <li><strong>Code without copy-pasting:</strong> exercises live in <code>exercises/</code>. Say <em>"check lesson N"</em> and Claude reads and runs your code. This week runs on your Mac's CPU: plain Python first, then NumPy (about 40 MB) from Lesson 2.</li>
   </ul>
 
-  <!-- =========================== DAYS =========================== -->
   <h2>Day by day</h2>
 
   <div class="dayplan today">
-    <h3>Day 1 · How a neural network works, from zero <span class="date">Sunday 13 Dec · TODAY</span></h3>
-    <p class="because">Nothing. This is the starting point.</p>
+    <h3>Monday 14 Dec <span class="date">TODAY</span></h3>
     <div class="slots">
-      <div class="slot am"><b>Morning:</b> <a href="day-01-neural-networks.html">Notes §1–7</a>: neurons, activation functions, layers as matrix multiplications, the forward pass, parameters and memory, batches.</div>
-      <div class="slot pm"><b>Night:</b> <a href="day-01-neural-networks.html#n8">Notes §8–12</a>: loss, gradient descent, backprop, training vs inference. Then the plain-Python exercise.</div>
+      <div class="slot am">
+        <b>Morning · Lesson 1</b>
+        <h4><a href="lesson-01-neural-networks.html">How a neural network works, from zero</a></h4>
+        <p class="because">Nothing. This is the starting point.</p>
+        <p>Neurons, activation functions, layers as matrix multiplications, the forward pass, parameters and memory, batches, then loss, gradient descent, backprop, and training vs inference. Plain-Python exercise.</p>
+        <ul class="checklist">
+          <li><label><input type="checkbox" data-key="w1v2-d1a"><span>I can compute a neuron and a small layer by hand</span></label></li>
+          <li><label><input type="checkbox" data-key="w1v2-d1b"><span>I can explain training vs inference, and estimate weight memory for any model</span></label></li>
+          <li><label><input type="checkbox" data-key="w1v2-d1c"><span>Finished <code>exercises/lesson01</code> and asked Claude to check it</span></label></li>
+        </ul>
+      </div>
+      <div class="slot pm">
+        <b>Night · Lesson 2</b>
+        <h4>Vectors, matrices and shapes, with NumPy <span class="small">(notes arrive on the day)</span></h4>
+        <p class="because">Lesson 1's "every layer is a matrix multiplication".</p>
+        <p>Vectors and matrices, matrix multiplication by hand, the shape rule, transpose, broadcasting, batches as matrices. Install NumPy, then rebuild Lesson 1's network in a few lines.</p>
+        <ul class="checklist">
+          <li><label><input type="checkbox" data-key="w1v2-d2a"><span>I can predict the output shape of any matrix multiplication before running it</span></label></li>
+          <li><label><input type="checkbox" data-key="w1v2-d2b"><span>My NumPy network matches Lesson 1's plain-Python answers</span></label></li>
+        </ul>
+      </div>
     </div>
-    <ul class="checklist">
-      <li><label><input type="checkbox" data-key="w1v2-d1a"><span>I can compute a neuron and a small layer by hand</span></label></li>
-      <li><label><input type="checkbox" data-key="w1v2-d1b"><span>I can explain training vs inference, and estimate weight memory for any model</span></label></li>
-      <li><label><input type="checkbox" data-key="w1v2-d1c"><span>Finished <code>exercises/day01</code> and asked Claude to check it</span></label></li>
-    </ul>
   </div>
-
   <div class="dayplan">
-    <h3>Day 2 · Vectors, matrices and shapes, with NumPy <span class="date">Monday 14 Dec</span></h3>
-    <p class="because">Day 1's "every layer is a matrix multiplication".</p>
+    <h3>Tuesday 15 Dec</h3>
     <div class="slots">
-      <div class="slot am"><b>Morning:</b> Vectors and matrices, matrix multiplication by hand, shapes and the shape rule, transpose, broadcasting, batches as matrices.</div>
-      <div class="slot pm"><b>Night:</b> Install NumPy, then rebuild Day 1's network in a few lines and run a whole batch through it.</div>
+      <div class="slot am">
+        <b>Morning · Lesson 3</b>
+        <h4>Words as numbers <span class="small">(notes arrive on the day)</span></h4>
+        <p class="because">Lesson 1's network needs numbers in. Lesson 2 gives you the tools to handle them.</p>
+        <p>Tokens and tokenizers, embeddings, softmax, next-word prediction, cross-entropy loss, and what an <strong>encoder</strong> and a <strong>decoder</strong> are, with everyday examples.</p>
+        <ul class="checklist">
+          <li><label><input type="checkbox" data-key="w1v2-d3a"><span>I can explain how a sentence becomes a matrix of numbers</span></label></li>
+          <li><label><input type="checkbox" data-key="w1v2-d3b"><span>I can explain what an encoder and a decoder do, in plain words</span></label></li>
+        </ul>
+      </div>
+      <div class="slot pm">
+        <b>Night · Lesson 4</b>
+        <h4>Sequences: RNNs and the first attention <span class="small">(notes arrive on the day)</span></h4>
+        <p class="because">Lesson 3's tokens and encoder/decoder idea.</p>
+        <p>Why order matters, RNNs and the hidden state, the encoder–decoder for translation, vanishing gradients, the bottleneck, LSTMs, and how attention was first invented to fix it. Exercise: a tiny RNN in NumPy.</p>
+        <ul class="checklist">
+          <li><label><input type="checkbox" data-key="w1v2-d4a"><span>I can explain RNNs' three problems: slow, forgetful, bottleneck</span></label></li>
+        </ul>
+      </div>
     </div>
-    <ul class="checklist">
-      <li><label><input type="checkbox" data-key="w1v2-d2a"><span>I can predict the output shape of any matrix multiplication before running it</span></label></li>
-      <li><label><input type="checkbox" data-key="w1v2-d2b"><span>My NumPy network matches Day 1's plain-Python answers</span></label></li>
-    </ul>
   </div>
-
   <div class="dayplan">
-    <h3>Day 3 · Words as numbers <span class="date">Tuesday 15 Dec</span></h3>
-    <p class="because">Day 1's network needs numbers in. Day 2 gives you the tools to handle them.</p>
+    <h3>Wednesday 16 Dec</h3>
     <div class="slots">
-      <div class="slot am"><b>Morning:</b> Tokens and tokenizers, embeddings, softmax, next-word prediction as a classification problem, cross-entropy loss.</div>
-      <div class="slot pm"><b>Night:</b> What an <strong>encoder</strong> and a <strong>decoder</strong> are, with everyday examples. Exercise: tokenize text, look up embeddings and softmax some scores.</div>
+      <div class="slot am">
+        <b>Morning · Lesson 5</b>
+        <h4><a href="lesson-05-attention.html">Attention Is All You Need</a></h4>
+        <p class="because">Lesson 4's problems. The Transformer fixes all three.</p>
+        <p>The big picture, Q/K/V, the attention formula by hand, why √d<sub>k</sub>, multi-head attention, masking, feed-forward networks, residuals and LayerNorm, and 2017 vs today's LLMs.</p>
+        <ul class="checklist">
+          <li><label><input type="checkbox" data-key="w1v2-d5a"><span>I can draw the Transformer from memory and label every box</span></label></li>
+          <li><label><input type="checkbox" data-key="w1v2-d5b"><span>I can compute attention by hand on a tiny example</span></label></li>
+        </ul>
+      </div>
+      <div class="slot pm">
+        <b>Night · Lesson 6</b>
+        <h4><a href="lesson-06-kv-cache.html">How LLMs generate text + the KV cache</a></h4>
+        <p class="because">Lesson 5's causal mask, and Lesson 1's "inference is just forward passes".</p>
+        <p>The generation loop, the wasteful naive loop, the KV cache, prefill vs decode, KV-cache size math, and why it's the central inference problem. Exercise in <code>exercises/lesson06</code>.</p>
+        <ul class="checklist">
+          <li><label><input type="checkbox" data-key="w1v2-d6a"><span>I can explain why the KV cache works, and prefill vs decode</span></label></li>
+          <li><label><input type="checkbox" data-key="w1v2-d6b"><span>I can compute KV-cache size by hand for any model</span></label></li>
+        </ul>
+      </div>
     </div>
-    <ul class="checklist">
-      <li><label><input type="checkbox" data-key="w1v2-d3a"><span>I can explain how a sentence becomes a matrix of numbers</span></label></li>
-      <li><label><input type="checkbox" data-key="w1v2-d3b"><span>I can explain what an encoder and a decoder do, in plain words</span></label></li>
-    </ul>
   </div>
-
   <div class="dayplan">
-    <h3>Day 4 · Sequences: RNNs and the first attention <span class="date">Wednesday 16 Dec</span></h3>
-    <p class="because">Day 3's tokens and encoder/decoder idea.</p>
+    <h3>Thursday 17 Dec</h3>
     <div class="slots">
-      <div class="slot am"><b>Morning:</b> Why order matters, RNNs and the hidden state, the encoder–decoder for translation, vanishing gradients.</div>
-      <div class="slot pm"><b>Night:</b> The bottleneck problem, LSTMs, and how attention was first invented to fix it. Exercise: a tiny RNN in NumPy.</div>
+      <div class="slot am">
+        <b>Morning · Lesson 7</b>
+        <h4>GPT-2 in NumPy: one real model, end to end <span class="small">(notes arrive on the day)</span></h4>
+        <p class="because">Lessons 2, 5 and 6: matrices, the Transformer block, and the KV cache.</p>
+        <p>Load the small GPT-2 (124M parameters, downloaded once) and run its forward pass in NumPy, layer by layer, with your own KV cache. It writes real text on your Mac's CPU.</p>
+        <ul class="checklist">
+          <li><label><input type="checkbox" data-key="w1v3-d7a"><span>My NumPy GPT-2 generates text, and I can point to every step of the forward pass in my code</span></label></li>
+        </ul>
+      </div>
+      <div class="slot pm">
+        <b>Night · Lesson 8</b>
+        <h4>Sampling: how the next word is picked <span class="small">(notes arrive on the day)</span></h4>
+        <p class="because">Lesson 3's softmax and Lesson 7's output scores.</p>
+        <p>Greedy decoding, temperature, top-k, top-p, repetition, stop conditions, and why these settings matter to a serving system (determinism, streaming, cost).</p>
+        <ul class="checklist">
+          <li><label><input type="checkbox" data-key="w1v3-d8a"><span>I can explain temperature, top-k and top-p, and added them to my GPT-2</span></label></li>
+        </ul>
+      </div>
     </div>
-    <ul class="checklist">
-      <li><label><input type="checkbox" data-key="w1v2-d4a"><span>I can explain RNNs' three problems: slow, forgetful, bottleneck</span></label></li>
-    </ul>
   </div>
-
   <div class="dayplan">
-    <h3>Day 5 · Attention Is All You Need <span class="date">Thursday 17 Dec</span></h3>
-    <p class="because">Day 4's problems. The Transformer fixes all three.</p>
+    <h3>Friday 18 Dec</h3>
     <div class="slots">
-      <div class="slot am"><b>Morning:</b> <a href="day-05-attention.html">Notes</a>: the big picture, Q/K/V, the attention formula worked by hand, why √d<sub>k</sub>.</div>
-      <div class="slot pm"><b>Night:</b> Multi-head attention, masking, feed-forward networks, residuals and LayerNorm, and 2017 vs today's LLMs.</div>
+      <div class="slot am">
+        <b>Morning · Lesson 9</b>
+        <h4>What the hardware does <span class="small">(notes arrive on the day)</span></h4>
+        <p class="because">Lesson 1's weight memory and Lesson 7's real model.</p>
+        <p>CPU vs GPU, the memory hierarchy (registers, caches, HBM, CPU RAM), memory bandwidth vs compute, number formats (fp32, fp16, bf16, int8), and what an H100 actually is.</p>
+        <ul class="checklist">
+          <li><label><input type="checkbox" data-key="w1v3-d9a"><span>I can explain why a GPU is fast and what memory bandwidth means</span></label></li>
+        </ul>
+      </div>
+      <div class="slot pm">
+        <b>Night · Lesson 10</b>
+        <h4>Inference math: FLOPs, bandwidth and why decoding is slow <span class="small">(notes arrive on the day)</span></h4>
+        <p class="because">Lesson 9's hardware numbers and Lesson 6's prefill vs decode.</p>
+        <p>Counting FLOPs per token, bytes moved per token, arithmetic intensity, the roofline idea, and why decode is memory-bound while prefill is compute-bound. You'll estimate tokens per second for real models.</p>
+        <ul class="checklist">
+          <li><label><input type="checkbox" data-key="w1v3-d10a"><span>I can estimate the best-case decode speed of a model on a GPU, on paper</span></label></li>
+        </ul>
+      </div>
     </div>
-    <ul class="checklist">
-      <li><label><input type="checkbox" data-key="w1v2-d5a"><span>I can draw the Transformer from memory and label every box</span></label></li>
-      <li><label><input type="checkbox" data-key="w1v2-d5b"><span>I can compute attention by hand on a tiny example</span></label></li>
-    </ul>
   </div>
-
   <div class="dayplan">
-    <h3>Day 6 · How LLMs generate text + the KV cache <span class="date">Friday 18 Dec</span></h3>
-    <p class="because">Day 5's causal mask, and Day 1's "inference is just forward passes".</p>
+    <h3>Saturday 19 Dec</h3>
+    <p class="small">A shorter day, about 5 hours. If any lesson spilled over during the week, finish it here first.</p>
     <div class="slots">
-      <div class="slot am"><b>Morning:</b> <a href="day-06-kv-cache.html">Notes</a>: the generation loop, the wasteful naive loop, the KV cache, prefill vs decode.</div>
-      <div class="slot pm"><b>Night:</b> KV-cache size math, why it's the central inference problem, then the exercise in <code>exercises/day06</code>.</div>
+      <div class="slot am">
+        <b>Morning · Review</b>
+        <h4>Mock interview + revision <span class="small">(notes arrive on the day)</span></h4>
+        <p class="because">Everything from this week.</p>
+        <p>A mock interview with Claude across Lessons 1–10, then re-read your weakest page.</p>
+        <ul class="checklist">
+          <li><label><input type="checkbox" data-key="w1v2-d7a"><span>Scored 80% or more in the mock interview</span></label></li>
+        </ul>
+      </div>
+      <div class="slot pm">
+        <b>Afternoon · Build</b>
+        <h4>Attention from scratch + start mini-vLLM</h4>
+        <p class="because">Lessons 2, 5 and 7.</p>
+        <p>Write attention yourself in NumPy and test it against Lesson 5's hand calculation. Then set up the <em>mini-vLLM</em> repo that grows every week from now on. Week 2's plan arrives this evening.</p>
+        <ul class="checklist">
+          <li><label><input type="checkbox" data-key="w1v2-d7b"><span>My NumPy attention matches the hand calculation</span></label></li>
+          <li><label><input type="checkbox" data-key="w1v3-d7c"><span>mini-vLLM repo set up with my GPT-2 inside it</span></label></li>
+        </ul>
+      </div>
     </div>
-    <ul class="checklist">
-      <li><label><input type="checkbox" data-key="w1v2-d6a"><span>I can explain why the KV cache works, and prefill vs decode</span></label></li>
-      <li><label><input type="checkbox" data-key="w1v2-d6b"><span>I can compute KV-cache size by hand for any model</span></label></li>
-    </ul>
-  </div>
-
-  <div class="dayplan">
-    <h3>Day 7 · Review + build <span class="date">Saturday 19 Dec</span></h3>
-    <p class="because">Everything from this week.</p>
-    <div class="slots">
-      <div class="slot am"><b>Morning:</b> A mock interview with Claude across the whole week, then re-read your weakest page.</div>
-      <div class="slot pm"><b>Night:</b> Write attention yourself in NumPy and test it against Day 5's hand calculation.</div>
-    </div>
-    <ul class="checklist">
-      <li><label><input type="checkbox" data-key="w1v2-d7a"><span>Scored 80% or more in the mock interview</span></label></li>
-      <li><label><input type="checkbox" data-key="w1v2-d7b"><span>My NumPy attention matches the hand calculation</span></label></li>
-    </ul>
   </div>
 
   <div class="nextbox">
-    <h3>Sneak peek: Week 2</h3>
-    <p>A real GPT-2 running in NumPy and how it picks words (sampling), what the hardware is doing (CPU vs GPU, memory), back-of-envelope inference math, and batching. Planned next Sunday, adjusted to how this week goes.</p>
+    <h3>Sneak peek: Week 2 (21–26 Dec)</h3>
+    <p>Serving one model well: batching (static, then continuous), the metrics that matter (TTFT, TPOT, throughput), a small server that streams tokens, and a first scheduler. mini-vLLM goes from one request at a time to many. Christmas falls on Friday: if you take days off, the plan simply shifts by those days.</p>
   </div>
 </div>
 <script src="assets/common.js?v=10"></script>
