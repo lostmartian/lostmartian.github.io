@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Exercises · Inference School</title>
+<link rel="stylesheet" href="assets/style.css?v=10">
+<script src="assets/theme.js?v=10"></script>
+<style>
+  .ex-meta { display: flex; flex-wrap: wrap; gap: 8px 22px; font-size: 15px; color: var(--ink-soft); margin: 14px 0 0; }
+  .ex-meta b { color: var(--ink); font-weight: 600; }
+  .ex-legend { font-size: 14px; color: var(--ink-soft); margin: 10px 0 0; }
+  .ex-legend .sw { display: inline-block; width: 12px; height: 12px; border-left: 3px solid var(--amber); background: var(--amber-soft); vertical-align: -1px; margin-right: 6px; }
+  .codefile { background: var(--code-bg); color: #e6edf3; border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 0; margin: 14px 0 22px; font: 14px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  .codefile .row { display: grid; grid-template-columns: 52px 1fr; }
+  .codefile .ln { color: #6e7681; text-align: right; padding-right: 16px; user-select: none; -webkit-user-select: none; }
+  .codefile .lc { white-space: pre-wrap; overflow-wrap: anywhere; padding-right: 20px; padding-left: 2.2em; text-indent: -2.2em; }
+  .codefile .row.todo { background: rgba(245, 158, 11, 0.13); box-shadow: inset 3px 0 0 #f59e0b; }
+  .codefile .c { color: #8b949e; font-style: italic; }
+  .codefile .s { color: #a5d6ff; }
+  .codefile .kw { color: #ff7b72; }
+  .codefile .n { color: #79c0ff; }
+  .codefile .fn { color: #d2a8ff; }
+  .codefile .bi { color: #ffa657; }
+  .codefile .todo-word { color: #fbbf24; font-weight: 600; font-style: normal; }
+  .ex-list { display: grid; gap: 14px; margin: 24px 0 0; }
+  .ex-card { border: 1px solid var(--line); border-radius: var(--radius); background: var(--paper); padding: 18px 22px; display: grid; grid-template-columns: 1fr auto; gap: 6px 24px; align-items: center; }
+  .ex-card h3 { margin: 0; font-size: 19px; }
+  .ex-card p { margin: 0; color: var(--ink-soft); font-size: 15px; }
+  .ex-card .go { grid-row: 1 / span 2; grid-column: 2; white-space: nowrap; font-weight: 600; }
+  @media (max-width: 700px) { .ex-card { grid-template-columns: 1fr; } .ex-card .go { grid-row: auto; grid-column: 1; } }
+  @media print {
+    .codefile { background: #f6f8fa !important; color: #1f2328 !important; font-size: 8.5pt; padding: 6pt 0; break-inside: avoid; }
+    .codefile .ln { color: #8c959f; }
+    .codefile .c { color: #6e7781; } .codefile .s { color: #0a3069; } .codefile .kw { color: #cf222e; }
+    .codefile .n { color: #0550ae; } .codefile .fn { color: #8250df; } .codefile .bi { color: #953800; }
+    .codefile .row.todo { background: #fff8c5 !important; box-shadow: inset 3px 0 0 #d97706; }
+    .codefile .todo-word { color: #9a6700; }
+    h2 { break-after: avoid; }
+  }
+</style>
+</head>
+<body class="home">
+<nav class="topnav">
+  <a class="brand" href="index.html">Inference School</a>
+  <span class="spacer"></span>
+  <a href="plan-week-01.html">Week 1 plan</a>
+  <a href="glossary.html">Glossary</a>
+  <a href="exercises.html"><b>Exercises</b></a>
+</nav>
+<div class="wrap">
+  <header class="hero">
+    <span class="tag">Reference · one exercise per lesson that has code</span>
+    <h1>Exercises</h1>
+    <p>Read any exercise here, on any device. To do one, open its file in <code>exercises/</code> on your Mac, fill in the TODOs, run it, then tell Claude <strong>"check lesson N"</strong>.</p>
+  </header>
+  <div class="ex-list">
+    <div class="ex-card">
+      <h3>Lesson 1 · A neural network from scratch</h3>
+      <p>Plain Python, nothing to install · <a href="lesson-01-neural-networks.html">notes</a></p>
+      <a class="go" href="exercise-01.html">View exercise →</a>
+    </div>
+    <div class="ex-card">
+      <h3>Lesson 2 · Shapes, matrix multiplication and NumPy</h3>
+      <p>NumPy (set up in Lesson 2 §10) · <a href="lesson-02-matrices-numpy.html">notes</a></p>
+      <a class="go" href="exercise-02.html">View exercise →</a>
+    </div>
+    <div class="ex-card">
+      <h3>Lesson 6 · Attention and the KV cache</h3>
+      <p>Plain Python, nothing to install · <a href="lesson-06-kv-cache.html">notes</a></p>
+      <a class="go" href="exercise-06.html">View exercise →</a>
+    </div>
+  </div>
+</div>
+<script src="assets/common.js?v=10"></script>
+</body>
+</html>

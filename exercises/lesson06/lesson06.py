@@ -5,7 +5,7 @@ Plain Python only, no installs. Run with:
 
     python3 lesson06.py
 
-Fill in every TODO. The checks at the bottom print ✅ or ❌.
+Fill in every TODO. The checks at the bottom print PASS, FAIL or TODO for each part.
 When you're done, tell Claude: "check lesson 6".
 (Don't look things up for Part 1. Use your notes and think!)
 """
@@ -98,12 +98,12 @@ TODO 4: write here
 def _check(name, fn):
     try:
         ok = fn()
-        print(("✅ " if ok else "❌ ") + name)
+        print(("PASS  " if ok else "FAIL  ") + name)
         return bool(ok)
     except NotImplementedError:
-        print("⬜ " + name + "  (TODO not done yet)")
+        print("TODO  " + name)
     except Exception as e:  # noqa: BLE001
-        print(f"❌ {name}  (crashed: {type(e).__name__}: {e})")
+        print(f"FAIL  {name}  (crashed: {type(e).__name__}: {e})")
     return False
 
 
