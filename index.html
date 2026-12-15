@@ -3,113 +3,33 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Inference School</title>
-<link rel="stylesheet" href="assets/style.css?v=10">
+<title>Learning Log</title>
 <script src="assets/theme.js?v=10"></script>
-<style>
-  .daylist { display: grid; gap: 14px; }
-  .day { display: flex; gap: 16px; align-items: center; background: var(--paper); border: 1px solid var(--line);
-    border-radius: 10px; padding: 12px 18px; }
-  .day .d { font-family: inherit; font-weight: 700; min-width: 74px; text-align: center; padding: 6px 0;
-    border-radius: 12px; background: var(--purple-soft); color: var(--purple); line-height: 1.2; font-size: 15px; }
-  .day .d b { display: block; font-size: 22px; }
-  .day.today { border-color: var(--accent); }
-  .day.today .d { background: var(--accent); color: var(--paper); }
-  .day .body { flex: 1; }
-  .day .body .t { font-weight: 800; }
-  .day .body .links + .t { margin-top: 12px; }
-  .day .links a { display: inline-block; margin: 4px 8px 0 0; font-size: 15px; font-weight: 700; text-decoration: none;
-    background: var(--blue-soft); padding: 2px 12px; border-radius: 999px; }
-  .day .links span.soon { display: inline-block; margin-top: 4px; font-size: 14px; color: var(--ink-soft); }
-  .loop { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
-  .loop div { background: var(--paper); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; font-size: 15px; }
-  .loop div b { display: block; font-size: 13px; color: var(--accent); font-weight: 700; letter-spacing: .05em; }
-  .loop div b::before { content: "STEP "; }
-  .meter { height: 18px; background: var(--line); border-radius: 999px; overflow: hidden; margin: 8px 0; }
-  .meter div { height: 100%; width: 0; background: var(--accent); transition: width .4s; }
-</style>
+<link rel="stylesheet" href="assets/site.css?v=4">
 </head>
-<body class="home">
-<nav class="topnav">
-  <a class="brand" href="index.html">Inference School</a>
-  <span class="spacer"></span>
-  <a href="plan-week-01.html">Week 1 plan</a>
-  <a href="glossary.html">Glossary</a>
-  <a href="exercises.html">Exercises</a>
-  <a href="lesson-01-neural-networks.html">Lesson 1</a>
-  <a href="lesson-02-matrices-numpy.html">Lesson 2</a>
-</nav>
-
-<div class="wrap">
-  <header class="hero">
-    <span class="tag">8-week journey · Mon 14 Dec 2026 → Sat 6 Feb 2027 · Sundays off</span>
-    <span class="emoji-float"></span>
-    <h1>Inference School</h1>
-    <p>From "what is a neural network?" to "I can build and tune an LLM serving system". Two lessons each weekday, a lighter Saturday, Sundays off, and no textbook pain.</p>
-  </header>
-
-  <h2>The goal</h2>
-  <p>Become genuinely good at <strong>LLM serving systems</strong>, the part of inference engineering that makes models answer fast and cheaply for millions of people. That means schedulers, batching, KV-cache memory, routing and benchmarking. It does not mean writing GPU kernels.</p>
-  <div class="grid">
-    <div class="mini" style="opacity:.6"><h4>Kernels</h4><p>CUDA / Triton, making GPU math faster. <em>Not our focus.</em></p></div>
-    <div class="mini" style="opacity:.75"><h4>Model-side tricks</h4><p>Quantization, speculative decoding. <em>We learn the ideas.</em></p></div>
-    <div class="mini" style="border-color:var(--accent); border-width:2px"><h4>Serving systems (our focus)</h4><p>Batching, schedulers, KV cache, routing, scaling. <strong>Our home turf.</strong></p></div>
+<body>
+<div class="page">
+  <div class="top">
+    <span>lostmartian</span>
+    <button class="theme" type="button" id="theme" aria-label="Switch between light and dark mode" title="Light / dark"></button>
   </div>
 
-  <h2>How every day works</h2>
-  <div class="loop">
-    <div><b>1</b>Morning: one lesson, about 4 hours of notes, exercise and quiz</div>
-    <div><b>2</b>Night: the next lesson, same shape</div>
-    <div><b>3</b>Tell Claude "check lesson N". It reads and runs your code</div>
-    <div><b>4</b>Saturday: review, mock interview, build. Sunday: completely off</div>
-  </div>
+  <h1>Learning Log</h1>
+  <p class="lede">What I'm learning, one subject at a time.</p>
 
-  <h2>Your progress</h2>
-  <div class="card">
-    <div id="progtext">0 of 0 items done</div>
-    <div class="meter"><div id="progbar"></div></div>
-    <span class="small">Ticks are saved in this browser. Tick items on the lesson pages and the plan page.</span>
-  </div>
-
-  <h2>Week 1: Foundations to a running model <span class="small">· 14–19 Dec</span></h2>
-  <p><a href="plan-week-01.html">Open the full week plan →</a> · <a href="glossary.html">Glossary of every term →</a></p>
-  <div class="daylist">
-    <div class="day today"><div class="d">MON<b>14</b></div><div class="body"><div class="t">Lesson 1 · How a neural network works, from zero</div><div class="links"><a href="lesson-01-neural-networks.html">Notes</a></div><div class="t">Lesson 2 · Vectors, matrices and shapes, with NumPy</div><div class="links"><a href="lesson-02-matrices-numpy.html">Notes</a></div></div></div>
-    <div class="day"><div class="d">TUE<b>15</b></div><div class="body"><div class="t">Lesson 3 · Words as numbers: tokens, embeddings, softmax, encoders and decoders</div><div class="links"><span class="soon">notes arrive on the day</span></div><div class="t">Lesson 4 · Sequences: RNNs and the first attention</div><div class="links"><span class="soon">notes arrive on the day</span></div></div></div>
-    <div class="day"><div class="d">WED<b>16</b></div><div class="body"><div class="t">Lesson 5 · Attention Is All You Need</div><div class="links"><a href="lesson-05-attention.html">Notes</a></div><div class="t">Lesson 6 · How LLMs generate text + the KV cache</div><div class="links"><a href="lesson-06-kv-cache.html">Notes</a></div></div></div>
-    <div class="day"><div class="d">THU<b>17</b></div><div class="body"><div class="t">Lesson 7 · GPT-2 in NumPy: one real model, end to end</div><div class="links"><span class="soon">notes arrive on the day</span></div><div class="t">Lesson 8 · Sampling: how the next word is picked</div><div class="links"><span class="soon">notes arrive on the day</span></div></div></div>
-    <div class="day"><div class="d">FRI<b>18</b></div><div class="body"><div class="t">Lesson 9 · What the hardware does: CPU, GPU, memory, number formats</div><div class="links"><span class="soon">notes arrive on the day</span></div><div class="t">Lesson 10 · Inference math: FLOPs, bandwidth and why decoding is slow</div><div class="links"><span class="soon">notes arrive on the day</span></div></div></div>
-    <div class="day"><div class="d">SAT<b>19</b></div><div class="body"><div class="t">Review + build: mock interview, attention from scratch, start mini-vLLM</div><div class="links"><span class="soon">Week 2 plan arrives in the evening</span></div></div></div>
-  </div>
-
-  <h2>The 8-week project: <em>mini-vLLM</em></h2>
-  <p>Each week adds a piece to one codebase, so by the end you have a small LLM serving engine you built yourself, plus these notes. That repo is your portfolio.</p>
-  <ol class="steps">
-    <li><strong>Week 1 (14–19 Dec):</strong> Foundations to a running model: neural networks, the Transformer, the KV cache, GPT-2 in NumPy, sampling, hardware and inference math.</li>
-    <li><strong>Week 2 (21–26 Dec):</strong> Serving one model well: static and continuous batching, TTFT / TPOT / throughput, a streaming server, a first scheduler.</li>
-    <li><strong>Week 3 (28 Dec–2 Jan):</strong> KV-cache memory: PagedAttention, a block manager, prefix caching, chunked prefill, preemption.</li>
-    <li><strong>Week 4 (4–9 Jan):</strong> Real engines on cloud GPUs: vLLM and SGLang hands-on, benchmarking done properly, reading their code.</li>
-    <li><strong>Week 5 (11–16 Jan):</strong> Making it cheaper: quantization (weights and KV cache), the FlashAttention idea (no kernels), speculative decoding. Start applying to jobs at the end of this week.</li>
-    <li><strong>Week 6 (18–23 Jan):</strong> Many GPUs: tensor, pipeline and expert parallelism, MoE serving, prefill/decode disaggregation, routing and load balancing.</li>
-    <li><strong>Week 7 (25–30 Jan):</strong> Production and the capstone: autoscaling, multi-LoRA serving, long context, cost math; finish mini-vLLM with benchmarks and a write-up.</li>
-    <li><strong>Week 8 (1–6 Feb):</strong> Interview preparation: system-design mocks, paper deep-dives, portfolio polish.</li>
-  </ol>
-  <p class="small">Later weeks are a sketch. Each week's plan is written on the Saturday before, adjusted to how the week went. Holidays simply shift the dates.</p>
+  <p class="label">Subjects</p>
+  <ul class="sets">
+    <li>
+      <a href="inference.html">
+        <div>
+          <div class="name">Inference Engineering</div>
+          <div class="desc">Serving large language models fast and cheaply, from tokens to GPU clusters.</div>
+        </div>
+        <span class="meta">128 topics · in progress</span>
+      </a>
+    </li>
+  </ul>
 </div>
-
-<script src="assets/common.js?v=10"></script>
-<script>
-  // Count every saved tick from any page.
-  function refresh() {
-    let total = 0, done = 0;
-    for (let i = 0; i < localStorage.length; i++) {
-      const k = localStorage.key(i);
-      if (k.startsWith('inference-school:')) { total++; if (localStorage.getItem(k) === '1') done++; }
-    }
-    document.getElementById('progtext').textContent = total ? `${done} of ${total} items done ${done === total ? '' : ''}` : 'Nothing ticked yet. Open Lesson 1 and start.';
-    document.getElementById('progbar').style.width = total ? (done / total * 100) + '%' : '0';
-  }
-  refresh();
-</script>
+<script src="assets/site.js?v=1"></script>
 </body>
 </html>

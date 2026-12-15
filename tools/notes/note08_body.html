@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Next-token prediction · Inference Engineering</title>
+<script src="../assets/theme.js?v=10"></script>
+<link rel="stylesheet" href="../assets/site.css?v=4">
+<link rel="stylesheet" href="../assets/note.css?v=1">
+<style>
+  .note pre.code { font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; line-height: 1.55; background: var(--stone); border: 1px solid var(--stone-line); border-radius: 12px; padding: 14px 18px; margin: 16px 0; overflow-x: auto; }
+  .note pre.code .out { color: var(--mint-ink); }
+  .note pre.code .cm { color: var(--faint); }
+  .toy-bar { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 10px; }
+  .toy-sent { font: 13px "JetBrains Mono", ui-monospace, monospace; color: var(--sky-ink); background: var(--sky); border: 1px solid var(--sky-line); border-radius: 999px; padding: 4px 12px; cursor: pointer; }
+  .toy-sent.on { color: var(--mint-ink); background: var(--mint); border-color: var(--mint-line); font-weight: 600; }
+</style>
+</head>
+<body>
+<div class="page note">
+  <div class="top">
+    <span class="crumbs"><a href="../index.html">Learning Log</a><span>/</span><a href="../inference.html">Inference Engineering</a></span>
+    <button class="theme" type="button" id="theme" aria-label="Switch between light and dark mode" title="Light / dark"></button>
+  </div>
+
+  <p class="kicker">Topic 8 · Language models</p>
+  <h1>Next-token prediction</h1>
+  <p class="lede">A language model is one function: token ids in, a score for every vocabulary token at every position out. An inference engine calls it, keeps one row per sequence, picks a token, and calls it again.</p>
+  <p class="meta"><span><b>11 min</b></span><span>Go deeper: <a href="https://www.youtube.com/watch?v=kCc8FmEb1nY" target="_blank" rel="noopener">Andrej Karpathy, Let's build GPT: from scratch, in code, spelled out</a></span><span><a href="https://jalammar.github.io/illustrated-gpt2/" target="_blank" rel="noopener">Jay Alammar, The Illustrated GPT-2</a></span><span><a href="https://web.stanford.edu/~jurafsky/slp3/3.pdf" target="_blank" rel="noopener">Jurafsky &amp; Martin, SLP3 ch. 3: N-gram Language Models</a></span></p>
+  <p class="meta"><span>Builds on: matmul cost (topic 1), shapes (2), softmax, FP32 and perplexity (4), teacher forcing (5), tokens (6), the embedding lookup (7).</span></p>
+
+  <div class="blk sky">
+    <span class="tag">In short</span>
+    <ul>
+      <li>A language model maps token ids <code>(B, T)</code> to logits <code>(B, T, V)</code>. <strong>Row t scores every candidate for token t + 1.</strong></li>
+      <li>The chain rule makes that enough: p(text) = the product of next-token probabilities. So generation is a loop, <strong>one forward pass per new token</strong>.</li>
+      <li>Training scores all T rows at once against the input shifted by one (teacher forcing). Generation needs <strong>only the last row</strong> of each sequence.</li>
+      <li>So run the LM head on the last position only. Llama 3 8B, 4,096-token prompt: <strong>0.51 MB and 1.05 GFLOPs instead of 2.10 GB and 4.30 TFLOPs.</strong></li>
+      <li>Logits are unnormalised scores. Softmax (in FP32) turns them into probabilities; how you pick a token from them (greedy, sampling) is covered later.</li>
+    </ul>
+  </div>
+
+  <h2><span class="no">01</span>What a language model computes</h2>
+  <figure class="fig">
+    {{FIG_PIPELINE}}
+    <figcaption><b>The whole pipeline, with the blocks as a black box.</b> Everything between the embedding and the final norm keeps the shape <code>(T, 4096)</code>. What happens inside a block (attention, then the FFN from topic 3) is the next part of the map. The model ends at the logits; turning logits into a token is the sampler's job.</figcaption>
+  </figure>
+  <ul>
+    <li><strong>Signature:</strong> <code>f(ids: int (B, T)) → logits: float (B, T, V)</code>. Tokenizer before it, sampler after it. That's the whole contract.</li>
+    <li><strong>Final norm, then LM head.</strong> Llama 3 8B's LM head is a <code>(4096, 128256)</code> matrix, 525 M parameters, stored separately from the embedding table (<code>tie_word_embeddings: false</code>). GPT-2 reuses its embedding table <code>wte (50257, 768)</code> as the head ("tied").</li>
+    <li><strong>The blocks need the past.</strong> In a decoder-only model like GPT or Llama, row t is computed from tokens 0…t, never later ones. Attention moves information between positions; a causal mask blocks the future. Both are covered later.</li>
+  </ul>
+  <div class="blk mint">
+    <span class="tag">Engineer's view</span>
+    <p>Split your engine the same way vLLM does: the model's <code>forward()</code> returns hidden states, and a separate <code>compute_logits()</code> runs the LM head on the rows you pass it. That one seam is where you choose which rows get projected (section 05).</p>
+  </div>
+
+  <h2><span class="no">02</span>The chain rule: why generation is a loop</h2>
+  <div class="formula"><span>p(x₁, …, x_T) = p(x₁) · p(x₂ | x₁) · p(x₃ | x₁, x₂) ⋯ = Πₜ p(xₜ | x₁ … xₜ₋₁)</span><span class="say">exact for any distribution over sequences; no approximation</span></div>
+  <figure class="fig">
+    <p class="fig-hint">Pick a sentence, then click any word to see the model's full next-word distribution at that step.</p>
+    <div class="toy-bar"><button class="toy-sent" type="button" data-s="0">the cat sat on the mat .</button><button class="toy-sent" type="button" data-s="1">the fish sat on a bone .</button></div>
+    {{FIG_TOY}}
+    <div class="readout" id="toy-readout"></div>
+    <figcaption><b>A toy language model you can read completely.</b> Its "logits" are log(count + 0.1) from bigram counts over 8 short sentences (12-word vocabulary), so softmax turns counts into probabilities. It sees only the previous word; a real LM conditions on the whole prefix, which is what attention buys. The first word is scored after "." (sentence boundary). All numbers are computed by the page generator.</figcaption>
+  </figure>
+  <ul>
+    <li><strong>One distribution is all a model learns:</strong> p(next token | everything before it). Score a text by multiplying these; generate by drawing from one, appending it, and asking again.</li>
+    <li><strong>That append is why generation is sequential.</strong> Token t + 1 is part of the input for token t + 2, so it must exist first. One new token needs one forward pass. The loop's details (prefill, decode, KV cache, stopping) are covered later.</li>
+    <li><strong>Products shrink fast.</strong> Seven likely words already multiply to {{S0_PROD}}. Real systems add log-probabilities instead (topic 4).</li>
+  </ul>
+
+  <h2><span class="no">03</span>Row t predicts token t + 1</h2>
+  <figure class="fig">
+    {{FIG_SHIFT}}
+    <figcaption><b>The logits are shifted by one against the input.</b> For training, the text "The capital of France is Paris" becomes inputs = ids[:-1] and targets = ids[1:]. At inference the prompt is "The capital of France is", and only the last row matters: it scores every candidate for what comes after " is".</figcaption>
+  </figure>
+  <ul>
+    <li><strong>The rule:</strong> <code>logits[:, t]</code> scores <code>ids[:, t + 1]</code>. Write it in a comment next to every place you index logits.</li>
+    <li><strong>Off-by-one is the classic bug.</strong> Compare row t with token t and a correct model looks broken; shift the wrong way in a test and a broken one can look fine.</li>
+    <li><strong>The first token has no score:</strong> nothing came before it. A prompt of T tokens gives T − 1 prompt log-probabilities, plus one row for the next, unknown token.</li>
+    <li><strong>One pass, T valid predictions,</strong> because row t never sees tokens after t. That property is what makes teacher forcing and prefill work in a single pass.</li>
+  </ul>
+
+  <h2><span class="no">04</span>Training uses every row; generation uses one</h2>
+  <table class="tbl">
+    <tr><th></th><th>Training (teacher forcing)</th><th>Generation</th></tr>
+    <tr><td>Inputs</td><td>The true text</td><td>The prompt, then the model's own picks</td></tr>
+    <tr><td>Logits rows used</td><td>All of them: <code>(B, T, V)</code></td><td>The last one per sequence: <code>(B, V)</code></td></tr>
+    <tr><td>Forward passes</td><td>1 for all T positions</td><td>1 for the prompt (it yields the first new token), then 1 per further token</td></tr>
+    <tr><td>Output</td><td>One loss number (mean cross-entropy)</td><td>One token id per sequence, per step</td></tr>
+    <tr><td>Bottleneck</td><td>Compute: big, regular matmuls</td><td>Latency and memory bandwidth: tiny matmuls, one step at a time</td></tr>
+  </table>
+  <ul>
+    <li>Topic 5 showed the shapes: training's rectangle vs decode's ragged edge. This is the reason for it: <strong>the next input doesn't exist until the model has produced it.</strong></li>
+    <li>Processing the prompt looks like training: all prompt tokens go through in one pass. The difference is what you keep: one row, not T.</li>
+  </ul>
+
+  <h2><span class="no">05</span>Keep only the last row</h2>
+  <p>Topic 4 sized the logits tensor. Here is the full bill for one <strong>4,096-token prompt on Llama 3 8B</strong>, if you run the LM head on every position:</p>
+  <div class="stats">
+    <div class="stat peach"><div class="v">2.10 GB</div><div class="k">FP32 logits, all positions: 4,096 × 128,256 × 4 bytes = 2,101,346,304 bytes (1.96 GiB)</div></div>
+    <div class="stat butter"><div class="v">4.30 TFLOPs</div><div class="k">LM head, all positions: 2 × 4,096 × 4,096 × 128,256. 7.0% of the prompt's 61.5 TFLOPs of weight matmuls (2 × 4,096 × 7.50 B non-embedding params).</div></div>
+    <div class="stat mint"><div class="v">0.51 MB</div><div class="k">FP32 logits, last row only: 128,256 × 4 bytes. 4,096× less.</div></div>
+    <div class="stat sky"><div class="v">1.05 GFLOPs</div><div class="k">LM head, last row only: 2 × 4,096 × 128,256</div></div>
+  </div>
+  <ul>
+    <li><strong>4.30 TFLOPs is about 4.4 ms of an H100 at its 989 TFLOPS peak</strong>, and 4,095 of the 4,096 rows are never read. Thirty-two such prompts in one batch would need 67 GB of FP32 logits, most of an 80 GB GPU.</li>
+    <li><strong>The trick is a gather before the head,</strong> not a slice after it. Slicing afterwards still pays for the matmul and the memory.</li>
+  </ul>
+  <figure class="fig">
+    {{FIG_GATHER}}
+    <figcaption><b>How a serving engine does it.</b> Requests are packed into one flat token axis, so each request's last token sits at its end offset minus one. vLLM's GPU model runner builds <code>logits_indices</code> this way (one per request: <code>query_start_loc[1:] - 1</code>; with speculative decoding, the last few positions of each request) and runs the LM head only on <code>hidden_states[logits_indices]</code>.</figcaption>
+  </figure>
+<pre class="code">rng = np.random.default_rng(0)
+V, d = 1000, 64
+W_head = rng.standard_normal((d, V)) * 0.1
+h = rng.standard_normal((2, 6, d))          <span class="cm"># (B, T, d) after the final norm</span>
+(h @ W_head).shape                          <span class="out"># (2, 6, 1000)  every row</span>
+(h[:, -1, :] @ W_head).shape                <span class="out"># (2, 1000)     last row only</span>
+np.allclose((h @ W_head)[:, -1], h[:, -1] @ W_head)   <span class="out"># True</span>
+
+hidden = rng.standard_normal((9, d))        <span class="cm"># packed batch, 9 tokens</span>
+query_start_loc = np.array([0, 5, 8, 9])
+logits_indices = query_start_loc[1:] - 1    <span class="out"># [4 7 8]</span>
+(hidden[logits_indices] @ W_head).shape     <span class="out"># (3, 1000)</span></pre>
+  <ul>
+    <li><strong>Hugging Face:</strong> <code>logits_to_keep</code> slices hidden states before <code>lm_head</code>; its docstring says <code>generate</code> uses <code>logits_to_keep=1</code> whenever possible, and <code>0</code> keeps every position.</li>
+    <li><strong>When you need more rows:</strong> prompt log-probabilities, scoring or perplexity evals (every position), and speculative decoding, which checks several draft tokens per step (covered later). Make that a separate path, and reduce each chunk of rows to log-probabilities straight away instead of holding <code>(T, V)</code>.</li>
+  </ul>
+
+  <h2><span class="no">06</span>Logits are scores, not probabilities</h2>
+<pre class="code"><span class="cm"># softmax as in topic 4; np.set_printoptions(precision=4)</span>
+z = np.array([2.0, 1.0, 0.1])
+softmax(z)          <span class="out"># [0.659  0.2424 0.0986]</span>
+softmax(z + 100)    <span class="out"># [0.659  0.2424 0.0986]</span>
+softmax(z - 7)      <span class="out"># [0.659  0.2424 0.0986]</span>
+np.log(softmax(z))  <span class="out"># [-0.417 -1.417 -2.317]   log-probabilities</span></pre>
+  <ul>
+    <li><strong>Only differences between logits matter.</strong> Adding the same number to every logit changes nothing. So a raw logit of 25 means nothing on its own, and raw logits can't be compared across positions or models. Compare log-probabilities (<code>log_softmax</code>).</li>
+    <li><strong>Any real number, any sign, no bound.</strong> Some models cap them on purpose: Gemma 2 applies <code>30 · tanh(logits / 30)</code> to its final logits (and 50 inside attention). vLLM's <code>LogitsProcessor</code> has a <code>soft_cap</code> option for this. Skip it and your outputs drift from the reference.</li>
+    <li><strong>Upcast to FP32 before softmax or log_softmax</strong> (topic 4), even if the LM head ran in BF16.</li>
+    <li><strong>Picking:</strong> greedy is the argmax of the logits; sampling draws from the softmax. Both get their own topic later.</li>
+  </ul>
+
+  <h2><span class="no">07</span>Cross-entropy and perplexity, computed</h2>
+  <div class="formula"><span>cross-entropy = −(1/N) · Σₜ log p(xₜ | x₁ … xₜ₋₁)</span><span class="say">mean negative log-likelihood per token, natural log</span></div>
+  <div class="formula"><span>perplexity = e^cross-entropy</span><span class="say">the same number, as an "effective number of choices"</span></div>
+  <p>The two sentences from the toy model in section 02, scored token by token:</p>
+  <table class="tbl">
+    <tr><th>Sentence (7 tokens)</th><th class="num">Product of p</th><th class="num">Σ log p</th><th class="num">Cross-entropy</th><th class="num">Perplexity</th></tr>
+    <tr class="hl"><td class="mono">the cat sat on the mat .</td><td class="num">{{S0_PROD}}</td><td class="num">{{S0_SUM}}</td><td class="num">{{S0_NLL}}</td><td class="num">{{S0_PPL}}</td></tr>
+    <tr><td class="mono">the fish sat on a bone .</td><td class="num">{{S1_PROD}}</td><td class="num">{{S1_SUM}}</td><td class="num">{{S1_NLL}}</td><td class="num">{{S1_PPL}}</td></tr>
+    <tr><td>Uniform guess over the 12 words</td><td class="num"></td><td class="num"></td><td class="num">2.485</td><td class="num">12</td></tr>
+  </table>
+  <ul>
+    <li><strong>Perplexity = the effective number of choices per token.</strong> The model is about as unsure on the plausible sentence as a 2-way coin flip, and about as unsure on the odd one as a 6-way die. Guessing uniformly gives exactly V.</li>
+    <li><strong>Baseline for real vocabularies:</strong> ln V = <strong>11.76</strong> for Llama 3 (128,256) and <strong>10.82</strong> for GPT-2 (50,257). A freshly initialised model starts near this loss; a first loss far above it points to a bug, such as huge initial logits.</li>
+    <li><strong>Your engine's correctness test:</strong> run the same text through your engine and a reference implementation and compare per-token log-probabilities, then perplexity. Generated text can match for a while even when something is subtly wrong (a missing soft-cap, the wrong norm epsilon); log-probabilities show it at once.</li>
+  </ul>
+
+  <h2><span class="no">08</span>The LM head inside an engine</h2>
+  <table class="tbl">
+    <tr><th>Llama 3 8B LM head</th><th class="num">Value</th><th>Share</th></tr>
+    <tr><td>Weight shape</td><td class="num mono">(4096, 128256)</td><td>The widest matmul in the model</td></tr>
+    <tr><td>Parameters</td><td class="num">525,336,576</td><td>6.5% of 8.03 B</td></tr>
+    <tr><td>Bytes read per decode step (BF16)</td><td class="num">1.05 GB</td><td>6.5% of the 16.06 GB of weights</td></tr>
+    <tr><td>FLOPs per token</td><td class="num">1.05 G</td><td>7% of the 15 GFLOPs of matmul work</td></tr>
+  </table>
+  <ul>
+    <li><strong>Tied vs untied changes the loader.</strong> GPT-2's checkpoint stores <code>wte.weight (50257, 768)</code> and no LM head tensor at all: you must point the head at the embedding. Llama 3 8B ships a separate head. Read <code>tie_word_embeddings</code> from the config.</li>
+    <li><strong>The model's vocabulary can be bigger than the tokenizer's.</strong> Qwen2.5-7B's config says <code>vocab_size: 152064</code>, but its tokenizer's ids run 0–151,664 (151,665 tokens): 399 logits for ids the tokenizer can't decode. nanoGPT pads GPT-2 to 50,304, and vLLM pads LM-head rows to multiples of 64 internally, then slices the logits back with <code>logits[..., :org_vocab_size]</code>. Never let the sampler pick a padding id.</li>
+    <li><strong>Across GPUs the head is split by vocabulary.</strong> With tensor parallelism each GPU holds a slice of the columns (vLLM's <code>ParallelLMHead</code>) and computes its slice of the logits; the slices are then gathered. With 8 GPUs, Llama 3's 128,256 columns split into 16,032 each.</li>
+    <li><strong>Keep logits on the GPU.</strong> Sample there and copy back only B token ids (a few bytes each), not B × 0.51 MB of logits every step.</li>
+  </ul>
+  <div class="blk butter">
+    <span class="tag">Always remember</span>
+    <p>The model gives you a full distribution at every position; the engine's job is to compute only the rows it will use, in the precision the softmax needs, over exactly the vocabulary the tokenizer can decode.</p>
+  </div>
+
+  <h2><span class="no">09</span>Engineer's checklist</h2>
+  <div class="pair">
+    <div class="blk mint">
+      <span class="tag">Do this</span>
+      <ul>
+        <li>Keep <code>forward()</code> (hidden states) and <code>compute_logits()</code> (LM head) separate, and pass in the rows to project.</li>
+        <li>Gather each sequence's last hidden state <em>before</em> the LM head: <code>query_start_loc[1:] − 1</code>.</li>
+        <li>Upcast logits to FP32 before softmax or log_softmax.</li>
+        <li>Slice off vocabulary padding before sampling.</li>
+        <li>Apply every logit transform the model defines (e.g. Gemma 2's soft-cap).</li>
+        <li>Validate against a reference with per-token log-probabilities, not just generated text.</li>
+      </ul>
+    </div>
+    <div class="blk peach">
+      <span class="tag">Common mistakes</span>
+      <ul>
+        <li>Off-by-one between logits rows and target tokens.</li>
+        <li>Projecting every prompt position "because it's one line": 2.1 GB and 4.3 TFLOPs per 4k-token prompt.</li>
+        <li>Slicing the last row <em>after</em> the LM head: the work is already done.</li>
+        <li>Treating logits as probabilities, or comparing raw logits across positions.</li>
+        <li>Sampling a padded id that the tokenizer can't decode.</li>
+        <li>Copying full logits to the CPU every step.</li>
+      </ul>
+    </div>
+  </div>
+  <div class="blk sky">
+    <span class="tag">Say it in an interview</span>
+    <ul>
+      <li>"A causal LM maps ids <code>(B, T)</code> to logits <code>(B, T, V)</code>; row t is the distribution over token t + 1."</li>
+      <li>"By the chain rule, a sequence's probability is the product of next-token probabilities. Training scores all positions in one pass with teacher forcing; generation needs one forward pass per new token."</li>
+      <li>"At inference we project only the last hidden state of each sequence. For Llama 3 8B with a 4k prompt that skips 4.3 TFLOPs and 2.1 GB of FP32 logits, unless the user asked for prompt logprobs."</li>
+      <li>"Perplexity is e to the mean cross-entropy. Uniform over V gives V, so a fresh model's loss starts near ln V: 11.76 for a 128K vocabulary."</li>
+    </ul>
+  </div>
+
+  <div class="next">
+    <a href="07-embeddings.html">← Previous<b>7 · Embeddings</b></a>
+    <a href="09-encoder-decoder.html" style="text-align:right">Next<b>9 · Encoder, decoder and encoder-decoder models</b></a>
+  </div>
+</div>
+<script src="../assets/site.js?v=1"></script>
+<script>{{TOY_JS}}</script>
+</body>
+</html>

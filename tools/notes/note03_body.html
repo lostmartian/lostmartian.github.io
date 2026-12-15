@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Neural network forward pass · Inference Engineering</title>
+<script src="../assets/theme.js?v=10"></script>
+<link rel="stylesheet" href="../assets/site.css?v=4">
+<link rel="stylesheet" href="../assets/note.css?v=1">
+<style>
+  .note pre.code { font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; line-height: 1.55; background: var(--stone); border: 1px solid var(--stone-line); border-radius: 12px; padding: 16px 20px; margin: 18px 0; overflow-x: auto; }
+  .note pre.code .cm { color: var(--faint); }
+  .note pre.out { border-color: var(--mint-line); background: var(--mint); }
+  .note pre.code code { background: none; border: none; padding: 0; font-size: inherit; }
+</style>
+</head>
+<body>
+<div class="page note">
+  <div class="top">
+    <span class="crumbs"><a href="../index.html">Learning Log</a><span>/</span><a href="../inference.html">Inference Engineering</a></span>
+    <button class="theme" type="button" id="theme" aria-label="Switch between light and dark mode" title="Light / dark"></button>
+  </div>
+
+  <p class="kicker">Topic 3 · Foundations</p>
+  <h1>Neural network forward pass</h1>
+  <p class="lede">A forward pass is a fixed list of kernels: big matmuls that keep the math units busy, and small element-wise steps that mostly move bytes. An engine's job is to run that list fast.</p>
+  <p class="meta"><span><b>13 min</b></span><span>Go deeper: <a href="https://www.youtube.com/watch?v=aircAruvnKk" target="_blank" rel="noopener">3Blue1Brown, But what is a neural network?</a></span><span><a href="https://arxiv.org/abs/2002.05202" target="_blank" rel="noopener">Shazeer, GLU Variants Improve Transformer</a></span><span><a href="https://horace.io/brrr_intro.html" target="_blank" rel="noopener">Horace He, Making Deep Learning Go Brrrr (operator fusion)</a></span></p>
+
+  <div class="blk sky">
+    <span class="tag">In short</span>
+    <ul>
+      <li>A layer is <code>h = f(x W + b)</code>: one <strong>matmul</strong>, one element-wise <strong>bias add</strong>, one element-wise <strong>activation</strong>.</li>
+      <li>Without <code>f</code>, any stack of layers collapses into a single linear map. The activation is what makes depth worth anything.</li>
+      <li>Modern LLMs use <strong>SiLU inside SwiGLU</strong> (Llama) or <strong>GELU</strong> (GPT-2), and many drop biases entirely.</li>
+      <li>Matmuls are compute-heavy; element-wise ops do ≈ 1 FLOP per byte or less, so they're <strong>memory-bound</strong>. Engines fuse them.</li>
+      <li>Inference keeps the <strong>weights</strong> (16 GB for Llama 3 8B in BF16) and throws away each layer's temporaries. Only the KV cache survives.</li>
+    </ul>
+  </div>
+  <p>Builds on <a href="01-vectors-matrices-matmul.html">topic 1</a> (matmul, FLOPs, arithmetic intensity, batching) and <a href="02-tensors-shapes-broadcasting.html">topic 2</a> (broadcasting, axes, reshape). Not re-taught here.</p>
+
+  <h2><span class="no">01</span>Neuron, layer, network</h2>
+  <figure class="fig">
+    {{FIG_NETWORK}}
+    <figcaption><b>Every circle in a column is computed by the same matmul.</b> A neuron is one column of W: dot it with the input, add a bias, apply f. A layer computes all its neurons for all T tokens at once: <code>(T, d_in) @ (d_in, d_out)</code>.</figcaption>
+  </figure>
+  <div class="formula"><span>h = f(x W + b)</span><span class="say">x: (T, d_in) · W: (d_in, d_out) · b: (d_out,) broadcast over T rows · f applied to every number</span></div>
+  <ul>
+    <li><strong>Why f matters:</strong> two linear layers <code>(x W₁ + b₁) W₂ + b₂</code> equal <code>x (W₁W₂) + (b₁W₂ + b₂)</code>, which is one layer. A 32-layer network without activations is a 1-layer network with extra cost. Section 08 checks this in NumPy.</li>
+    <li><strong>Strictly sequential:</strong> layer 2 needs layer 1's output, so layers can't run in parallel for the same token. That's the source of pipeline-parallel "bubbles" later on.</li>
+    <li><strong>Rows stay independent:</strong> every step here works per token (per row), so batching users still gives each one the same answer it would get alone (in exact math; real kernels can differ in the last bits as batch size changes).</li>
+  </ul>
+
+  <h2><span class="no">02</span>Activations used in real LLMs</h2>
+  <figure class="fig">
+    {{FIG_ACTS}}
+    <figcaption><b>Plotted from 700 computed points per curve.</b> GELU and SiLU are smooth versions of ReLU that let a little negative signal through. GPT-2's tanh approximation ("gelu_new") differs from exact GELU by at most 0.00047 (at x ≈ 2.7), invisible at this scale.</figcaption>
+  </figure>
+  <table class="tbl">
+    <tr><th>Name</th><th>Formula</th><th>Where you'll see it</th></tr>
+    <tr><td>ReLU</td><td class="mono">max(x, 0)</td><td>The original Transformer FFN. Cheap, but rare in current LLMs.</td></tr>
+    <tr><td>GELU (exact)</td><td class="mono">x · Φ(x)</td><td>Φ is the normal CDF, computed with <code>erf</code>. HF config name <code>"gelu"</code>.</td></tr>
+    <tr><td>GELU, tanh form</td><td class="mono">0.5x(1 + tanh(√(2/π)(x + 0.044715x³)))</td><td>GPT-2: <code>"activation_function": "gelu_new"</code>. PyTorch: <code>gelu(x, approximate="tanh")</code>.</td></tr>
+    <tr><td>SiLU = Swish₁</td><td class="mono">x · sigmoid(x)</td><td>Llama: <code>"hidden_act": "silu"</code>, used inside SwiGLU (next section).</td></tr>
+  </table>
+  <div class="blk peach">
+    <span class="tag">Common mistake</span>
+    <p>Using exact GELU for a model trained with the tanh form (or the reverse). The difference per number is tiny, but it compounds over layers and your logits won't match the reference. Read the activation name from the config and map it exactly.</p>
+  </div>
+
+  <h2><span class="no">03</span>SwiGLU: the Llama FFN</h2>
+  <figure class="fig">
+    {{FIG_SWIGLU}}
+    <figcaption><b>Two parallel projections up, one gated multiply, one projection down.</b> The gate branch goes through SiLU and then scales the up branch number by number. The FFN still does the same job as a plain MLP: expand each token, apply a non-linearity, shrink it back.</figcaption>
+  </figure>
+  <ul>
+    <li><strong>Source formula</strong> (Shazeer 2020, eq. 6): <code>FFN_SwiGLU(x, W, V, W₂) = (Swish₁(xW) ⊗ xV) W₂</code>, with no biases. Hugging Face's <code>LlamaMLP.forward</code> is literally <code>down_proj(act_fn(gate_proj(x)) * up_proj(x))</code>.</li>
+    <li><strong>Three matrices instead of two.</strong> The paper shrinks the hidden size to 2/3 of a plain FFN's (3,072 → 2,048) to keep parameters and compute equal. Llama 3 8B goes wider than that rule: 14,336 = 3.5 × 4,096, where 2/3 × 4 would give ≈ 2.67 × 4,096.</li>
+    <li><strong>Engines merge gate and up</strong> into one <code>(4096, 28672)</code> weight and one matmul (vLLM's <code>gate_up_proj</code>), then run SiLU and ⊗ as one kernel (<code>silu_and_mul</code>). Your weight loader has to concatenate the two checkpoint tensors.</li>
+  </ul>
+
+  <h2><span class="no">04</span>Biases: many LLMs drop them</h2>
+  <table class="tbl">
+    <tr><th>Model</th><th>Linear-layer biases</th><th class="num">Bias parameters</th><th>Source</th></tr>
+    <tr><td>GPT-2 small</td><td>Yes, on every linear layer in the blocks</td><td class="num">82,944 (0.07%)</td><td>HF <code>Conv1D</code> always creates a bias</td></tr>
+    <tr><td>Llama 3 8B</td><td>None: attention or MLP</td><td class="num">0</td><td><code>attention_bias: false</code>; <code>mlp_bias</code> defaults to false</td></tr>
+    <tr><td>Qwen2</td><td>On q, k, v only</td><td class="num">model-dependent</td><td>HF code: <code>bias=True</code> on q/k/v, <code>False</code> on o and MLP</td></tr>
+  </table>
+  <ul>
+    <li><strong>Parameter count barely moves:</strong> GPT-2 small has 124,439,808 parameters; its linear biases are 82,944 of them (6,912 per layer × 12). Biases matter for correctness, not for memory.</li>
+    <li><strong>For your loader:</strong> don't assume a <code>.bias</code> tensor exists, and don't silently skip one that does. Drive it from the config, then check that every tensor in the checkpoint was consumed.</li>
+    <li><strong>Norms differ too:</strong> GPT-2's LayerNorm has a weight and a bias; Llama's RMSNorm has a weight only.</li>
+    <li>No bias means one fewer element-wise step per matmul. When there is one, fold it into the matmul's epilogue (HF's GPT-2 does <code>torch.addmm(bias, x, W)</code>).</li>
+  </ul>
+
+  <h2><span class="no">05</span>The forward pass as an engine sees it</h2>
+  <figure class="fig">
+    {{FIG_LAYER}}
+    <figcaption><b>Same math, different number of trips to memory.</b> Per token in BF16, the bias add and the activation each read 3,072 numbers and write 3,072 numbers (12 KiB) for only a few FLOPs per number. The matmul does 4.7 M FLOPs and, once enough tokens share W, is limited by compute. Fusing removes the two middle round trips.</figcaption>
+  </figure>
+  <ul>
+    <li><strong>Element-wise ops:</strong> bias add, activation, residual add, RMSNorm, RoPE, the SwiGLU multiply. Each reads the whole activation and writes it back for about 1 FLOP per byte or less. The H100's balance point is ≈ 295 FLOPs per byte, so these never come close to using the math units.</li>
+    <li><strong>Their bytes don't amortize.</strong> A matmul reads W once for the whole batch. An element-wise op's bytes scale with every token. That's why they matter most in big prefills.</li>
+    <li><strong>Kernel fusion</strong> combines neighbours so the intermediate stays in registers or shared memory: matmul + bias + activation, residual add + RMSNorm (vLLM's <code>fused_add_rms_norm</code>), SiLU + multiply.</li>
+    <li><strong>At small batch, the cost is launches, not bytes.</strong> One decode token's element-wise work is tiny; a dozen or more separate kernel launches per layer can take longer than the work. Fewer, fused kernels (and CUDA graphs, later) fix that.</li>
+  </ul>
+
+  <h2><span class="no">06</span>Per-token cost of one Llama 3 8B layer</h2>
+  <p>Matmuls first (FLOPs = 2 × weights; weights in BF16 are read once per step, whatever the batch). Attention's score and value math is left out: it depends on context length and gets its own topic.</p>
+  <table class="tbl">
+    <tr><th>Matmuls</th><th class="num">Weights</th><th class="num">FLOPs per token</th></tr>
+    <tr><td>q, k, v, o projections</td><td class="num">41.9 M</td><td class="num">83.9 M</td></tr>
+    <tr><td>gate, up, down (FFN)</td><td class="num">176.2 M</td><td class="num">352.3 M</td></tr>
+    <tr class="total"><td>Layer total</td><td class="num">218.1 M (436 MB)</td><td class="num">436.2 M</td></tr>
+  </table>
+  <p>Element-wise ops, unfused, counting activation bytes read + written in BF16 (FLOP counts are approximate):</p>
+  <table class="tbl">
+    <tr><th>Op</th><th>Reads → writes (numbers per token)</th><th class="num">Bytes per token</th><th class="num">≈ FLOPs</th></tr>
+    <tr><td>RMSNorm before attention</td><td class="mono">4,096 → 4,096</td><td class="num">16 KiB</td><td class="num">16 K</td></tr>
+    <tr><td>RoPE on q and k</td><td class="mono">5,120 → 5,120</td><td class="num">20 KiB</td><td class="num">15 K</td></tr>
+    <tr><td>Residual add</td><td class="mono">8,192 → 4,096</td><td class="num">24 KiB</td><td class="num">4 K</td></tr>
+    <tr><td>RMSNorm before FFN</td><td class="mono">4,096 → 4,096</td><td class="num">16 KiB</td><td class="num">16 K</td></tr>
+    <tr><td>SiLU on gate</td><td class="mono">14,336 → 14,336</td><td class="num">56 KiB</td><td class="num">57 K</td></tr>
+    <tr><td>gate ⊗ up</td><td class="mono">28,672 → 14,336</td><td class="num">84 KiB</td><td class="num">14 K</td></tr>
+    <tr><td>Residual add</td><td class="mono">8,192 → 4,096</td><td class="num">24 KiB</td><td class="num">4 K</td></tr>
+    <tr class="total"><td>Total</td><td></td><td class="num">240 KiB</td><td class="num">≈ 128 K</td></tr>
+  </table>
+  <p>Ideal H100 times for one layer (matmul time = the larger of compute time and weight-read time; element-wise time = bytes ÷ 3.35 TB/s; percentages are element-wise time as a share of matmul time):</p>
+  <table class="tbl">
+    <tr><th>Tokens in the step</th><th class="num">Matmuls</th><th class="num">Element-wise, unfused</th><th class="num">Element-wise, fused</th></tr>
+    <tr><td>1 (decode, 1 user)</td><td class="num">130 µs (weight reads)</td><td class="num">0.07 µs</td><td class="num">0.05 µs</td></tr>
+    <tr><td>64 (decode, 64 users)</td><td class="num">130 µs (weight reads)</td><td class="num">4.7 µs (3.6%)</td><td class="num">3.3 µs (2.5%)</td></tr>
+    <tr class="hl"><td>4,096 (one long prefill)</td><td class="num">1,807 µs (compute)</td><td class="num">300 µs (16.6%)</td><td class="num">210 µs (11.6%)</td></tr>
+  </table>
+  <ul>
+    <li><strong>Fused</strong> here means SiLU+⊗ as one kernel and residual add+RMSNorm as one kernel: 168 KiB per token instead of 240 KiB.</li>
+    <li>At 4,096 tokens the element-wise traffic is ≈ 1 GB per layer, more than twice the 436 MB of weights. In prefill, unfused element-wise ops are a real tax.</li>
+    <li>These are lower bounds from bandwidth and peak FLOPS. Real kernels hit less of both; profile before you trust any one number.</li>
+  </ul>
+
+  <h2><span class="no">07</span>Weights vs activations in memory</h2>
+  <div class="stats">
+    <div class="stat peach"><div class="v">16.06 GB</div><div class="k">Llama 3 8B weights in BF16 (8.03 B × 2 bytes). Fixed, loaded once, read every step.</div></div>
+    <div class="stat sky"><div class="v">8 KiB</div><div class="k">the hidden state of one token between layers (4,096 × 2 bytes)</div></div>
+    <div class="stat mint"><div class="v">56 KiB</div><div class="k">largest temporary per token outside attention: gate and up outputs, 2 × 14,336 × 2 bytes</div></div>
+    <div class="stat butter"><div class="v">470 MB</div><div class="k">that temporary for an 8,192-token prefill: still small next to the weights</div></div>
+  </div>
+  <ul>
+    <li><strong>Temporaries are reused.</strong> Layer 5's scratch buffers are dead once layer 6 starts, so an engine allocates them once, sized for the largest step it will run, and reuses them in every layer.</li>
+    <li><strong>The one exception is the KV cache:</strong> each layer's keys and values are kept for future tokens. It grows with users × context and can rival or exceed the weights at large batch and long context. Covered later.</li>
+    <li><strong>Training is different:</strong> it keeps every layer's activations for the backward pass (topic 05).</li>
+  </ul>
+  <div class="blk butter">
+    <span class="tag">Always remember</span>
+    <p>Memory budget at inference ≈ weights + KV cache + a small, fixed scratch area. Cap your largest step (max tokens per batch) and the scratch area is known before the first request arrives.</p>
+  </div>
+
+  <h2><span class="no">08</span>A tiny forward pass in NumPy</h2>
+  <p>Two layers, using topic 1's <code>X</code> and <code>W</code> as the first layer. Real run, real output.</p>
+<pre class="code"><code>import numpy as np
+np.set_printoptions(precision=2, suppress=True)
+X  = np.array([[1., 2., 3.],
+               [3., 1., 0.]])          <span class="cm"># (2, 3): 2 tokens, 3 features</span>
+W1 = np.array([[ 0.5, -1.0],
+               [ 0.2,  0.3],
+               [-0.1,  0.4]])         <span class="cm"># (3, 2)</span>
+b1 = np.array([0.1, -0.2])            <span class="cm"># (2,)</span>
+W2 = np.array([[1.0, -1.0],
+               [0.5,  2.0]])          <span class="cm"># (2, 2)</span>
+b2 = np.array([0.0, 0.5])             <span class="cm"># (2,)</span>
+
+relu = lambda z: np.maximum(z, 0)
+
+Z1 = X @ W1 + b1       <span class="cm"># (2, 2)</span>
+H  = relu(Z1)          <span class="cm"># (2, 2)</span>
+Y  = H @ W2 + b2       <span class="cm"># (2, 2)</span>
+print(Z1)
+print(H)
+print(Y)
+
+<span class="cm"># Without the activation, two layers collapse into one</span>
+Y_lin = (X @ W1 + b1) @ W2 + b2
+W, b  = W1 @ W2, b1 @ W2 + b2
+print(np.allclose(Y_lin, X @ W + b))   <span class="cm"># True</span>
+
+<span class="cm"># A batch: (B, T, 3). Same code, no changes.</span>
+Xb = np.stack([X, X[::-1]])            <span class="cm"># (2, 2, 3)</span>
+Yb = relu(Xb @ W1 + b1) @ W2 + b2
+print(Yb.shape)                        <span class="cm"># (2, 2, 2)</span>
+print(np.allclose(Yb[0], Y))           <span class="cm"># True</span></code></pre>
+<pre class="code out"><code>[[ 0.7  0.6]
+ [ 1.8 -2.9]]
+[[0.7 0.6]
+ [1.8 0. ]]
+[[ 1.   1. ]
+ [ 1.8 -1.3]]
+True
+(2, 2, 2)
+True</code></pre>
+  <ul>
+    <li><strong>ReLU did real work:</strong> token 2's −2.9 became 0. That one clipped number is what the collapsed linear version can't reproduce.</li>
+    <li><strong>Batching is free in the code:</strong> <code>@</code> treats the leading axis as a batch, and <code>b1</code> broadcasts over both B and T. Batch item 0 matches the unbatched result.</li>
+    <li>This is the shape of every MLP in every LLM: swap in d = 4,096, real weights and SwiGLU.</li>
+  </ul>
+
+  <h2><span class="no">09</span>Where this sits in a Transformer</h2>
+  <ul>
+    <li>Each Transformer layer is <strong>attention</strong> (tokens exchange information) then <strong>FFN</strong> (each token processed on its own). The FFN is exactly the MLP on this page, with SwiGLU.</li>
+    <li>In Llama 3 8B the FFN holds <strong>176 M of each layer's 218 M weights (81%)</strong>, as counted in topic 1. Most of the bytes you read per decode step are FFN weights.</li>
+    <li>So FFN optimizations pay first: merged gate/up matmul, fused <code>silu_and_mul</code>, quantized FFN weights, and, in mixture-of-experts models, running only some FFNs per token.</li>
+  </ul>
+  <div class="blk mint">
+    <span class="tag">Engineer's view</span>
+    <p>Write your engine's forward pass as an explicit list of kernels with shapes and bytes, one line each. That list is your profiler's legend, your fusion plan and your memory plan in one place.</p>
+  </div>
+
+  <h2><span class="no">10</span>Engineer's checklist</h2>
+  <div class="pair">
+    <div class="blk mint">
+      <span class="tag">Do this</span>
+      <ul>
+        <li>Map <code>hidden_act</code> / <code>activation_function</code> from the config to an exact implementation (<code>gelu</code> ≠ <code>gelu_new</code>).</li>
+        <li>Drive bias loading from the config, and assert every checkpoint tensor was used.</li>
+        <li>Merge gate+up (and q/k/v) into one matmul each when loading weights.</li>
+        <li>Fuse element-wise neighbours: bias+activation, SiLU+multiply, residual add+RMSNorm.</li>
+        <li>Preallocate scratch buffers for the largest step and reuse them across layers.</li>
+        <li>Check each layer's output against a reference implementation, not just the final logits.</li>
+      </ul>
+    </div>
+    <div class="blk peach">
+      <span class="tag">Common mistakes</span>
+      <ul>
+        <li>Swapping the gate and up weights. SiLU goes on the gate only; the result is wrong with no error.</li>
+        <li>Treating element-wise ops as free because they have few FLOPs. They cost bytes and launches.</li>
+        <li>Keeping per-layer activations around at inference "just in case": that's training's memory profile.</li>
+        <li>Forgetting the bias broadcast is over the last axis: <code>b</code> is <code>(d_out,)</code>, not <code>(T,)</code>.</li>
+      </ul>
+    </div>
+  </div>
+  <div class="blk sky">
+    <span class="tag">Say it in an interview</span>
+    <ul>
+      <li>"A layer is a GEMM plus element-wise ops. The GEMM can be compute-bound; the element-wise ops are always memory-bound, so we fuse them into the GEMM epilogue or into each other."</li>
+      <li>"Llama's FFN is SwiGLU: down(SiLU(gate(x)) ⊗ up(x)), three matrices, no biases, about 80% of the layer's parameters."</li>
+      <li>"At inference, memory is weights plus KV cache plus a small reusable scratch area; activations aren't kept like they are in training."</li>
+    </ul>
+  </div>
+
+  <div class="next">
+    <a href="02-tensors-shapes-broadcasting.html">Previous<b>2 · Tensors, shapes and broadcasting</b></a>
+    <a href="04-softmax-probabilities.html" style="text-align:right">Next<b>4 · Softmax and probabilities</b></a>
+  </div>
+</div>
+<script src="../assets/site.js?v=1"></script>
+</body>
+</html>

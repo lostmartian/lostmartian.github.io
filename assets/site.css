@@ -1,0 +1,57 @@
+/* Learning Log: a deliberately plain stylesheet for the home page and topic maps. */
+:root {
+  --bg: #ffffff; --ink: #1f2328; --soft: #656d76; --faint: #8c959f;
+  --line: #e6e8eb; --hover: #f6f8fa; --accent: #0f766e; --mark: #fff3bf;
+}
+[data-theme="dark"] {
+  --bg: #0d1117; --ink: #e6edf3; --soft: #9da7b3; --faint: #6e7681;
+  --line: #262c34; --hover: #161b22; --accent: #2dd4bf; --mark: rgba(250, 204, 21, 0.25);
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0; background: var(--bg); color: var(--ink);
+  font: 16px/1.6 Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+}
+a { color: inherit; }
+.page { max-width: 1152px; margin: 0 auto; padding: 56px 32px 96px; }
+.lede { max-width: 720px; }
+.top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 48px; font-size: 14px; color: var(--soft); }
+.top a { text-decoration: none; }
+.top a:hover { color: var(--ink); }
+.theme { background: none; border: 1px solid var(--line); color: var(--soft); border-radius: 8px; width: 34px; height: 34px; display: inline-flex; align-items: center; justify-content: center; padding: 0; cursor: pointer; }
+.theme:hover { color: var(--ink); }
+h1 { font-size: 32px; line-height: 1.2; letter-spacing: -0.02em; margin: 0 0 8px; font-weight: 700; }
+.lede { color: var(--soft); margin: 0 0 40px; font-size: 17px; }
+.label { font-size: 13px; color: var(--faint); text-transform: uppercase; letter-spacing: 0.06em; margin: 0 0 8px; }
+
+/* collections on the home page */
+.sets { list-style: none; padding: 0; margin: 0; border-top: 1px solid var(--line); }
+.sets li { border-bottom: 1px solid var(--line); }
+.sets a { display: flex; justify-content: space-between; gap: 16px; padding: 18px 4px; text-decoration: none; }
+.sets a:hover { background: var(--hover); }
+.sets .name { font-weight: 600; font-size: 18px; }
+.sets .desc { color: var(--soft); font-size: 15px; margin-top: 2px; }
+.sets .meta { color: var(--faint); font-size: 14px; white-space: nowrap; align-self: center; }
+
+/* topic map */
+.search { width: 100%; max-width: 560px; font: inherit; font-size: 16px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--ink); }
+.search:focus { outline: 2px solid var(--accent); outline-offset: -1px; border-color: transparent; }
+.count { color: var(--faint); font-size: 14px; margin: 10px 0 28px; }
+.part { margin: 0 0 36px; }
+.part h2 { font-size: 15px; font-weight: 600; margin: 0; padding-bottom: 6px; border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; gap: 12px; }
+.part h2 span { color: var(--faint); font-weight: 400; }
+.part .blurb { color: var(--soft); font-size: 14px; margin: 6px 0 4px; }
+.topics { list-style: none; padding: 0; margin: 0; }
+.topic { display: grid; grid-template-columns: 48px 1fr; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.topic .n { color: var(--faint); font-variant-numeric: tabular-nums; font-size: 14px; padding-top: 1px; }
+.topic .t { font-weight: 500; }
+.topic .h { color: var(--soft); font-size: 14px; }
+/* topics with notes are links; topics without notes are dimmed */
+.topic a.has-note { text-decoration: none; }
+.topic a.has-note:hover { text-decoration: underline; text-underline-offset: 3px; }
+.topic.dim { opacity: 0.42; }
+mark { background: var(--mark); color: inherit; border-radius: 2px; }
+.empty { color: var(--soft); padding: 24px 0; display: none; }
+@media (max-width: 640px) { .page { padding: 32px 18px 72px; } }
+@media print { .top, .search, .count { display: none; } .topic, .part h2 { break-inside: avoid; } }

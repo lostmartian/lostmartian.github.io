@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Softmax and probabilities · Inference Engineering</title>
+<script src="../assets/theme.js?v=10"></script>
+<link rel="stylesheet" href="../assets/site.css?v=4">
+<link rel="stylesheet" href="../assets/note.css?v=1">
+<style>
+  .tp-ctl { display: flex; align-items: center; gap: 14px; margin: 14px 0 0; font-size: 14px; color: var(--soft); }
+  .tp-ctl input[type=range] { flex: 1; max-width: 520px; accent-color: var(--mint-strong); }
+  .tp-ctl .tv { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 15px; color: var(--ink); min-width: 44px; }
+  .codeblk { font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; line-height: 1.55; background: var(--stone); border: 1px solid var(--stone-line); border-radius: 12px; padding: 16px 20px; margin: 18px 0; overflow-x: auto; white-space: pre; }
+  .codeblk .c { color: var(--faint); }
+</style>
+</head>
+<body>
+<div class="page note">
+  <div class="top">
+    <span class="crumbs"><a href="../index.html">Learning Log</a><span>/</span><a href="../inference.html">Inference Engineering</a></span>
+    <button class="theme" type="button" id="theme" aria-label="Switch between light and dark mode" title="Light / dark"></button>
+  </div>
+
+  <p class="kicker">Topic 4 · Foundations</p>
+  <h1>Softmax and probabilities</h1>
+  <p class="lede">Softmax turns raw scores into probabilities. It runs at the end of every decode step and inside every attention head, and getting it numerically wrong gives you NaNs in production.</p>
+  <p class="meta"><span><b>14 min</b></span><span>Go deeper: <a href="https://www.youtube.com/watch?v=eMlx5fFNoYc" target="_blank" rel="noopener">3Blue1Brown, Attention in transformers, step-by-step</a></span><span><a href="https://arxiv.org/abs/1805.02867" target="_blank" rel="noopener">Milakov &amp; Gimelshein, Online normalizer calculation for softmax</a></span><span><a href="https://arxiv.org/abs/2205.14135" target="_blank" rel="noopener">Dao et al., FlashAttention</a></span></p>
+
+  <div class="blk sky">
+    <span class="tag">In short</span>
+    <ul>
+      <li>The model outputs <strong>logits</strong>: one raw score per vocabulary token. <strong>Softmax</strong> = exp each one, then divide by the sum.</li>
+      <li>Softmax never changes the order, so <strong>greedy decoding is just argmax of the logits</strong>. No softmax needed.</li>
+      <li>Always <strong>subtract the max</strong> before exp, and do it in <strong>FP32</strong>. Otherwise FP16 overflows past 11.09 and BF16 sums lose most of their value.</li>
+      <li>Softmax is cheap in FLOPs but <strong>memory-bound</strong>. Attention's T × T softmax is why naive attention memory grows quadratically.</li>
+      <li><strong>Online softmax</strong> computes it block by block with a running max and sum. That trick is what makes FlashAttention possible.</li>
+    </ul>
+  </div>
+  <p>Builds on topics 2 and 3: reductions along an axis with <code>keepdims</code>, and the forward pass whose last matmul produces the logits.</p>
+
+  <h2><span class="no">01</span>Logits to probabilities</h2>
+  <div class="formula"><span>softmax(z)ᵢ = exp(zᵢ) / Σⱼ exp(zⱼ)</span><span class="say">exp makes everything positive; dividing by the sum makes it add to 1</span></div>
+  <ul>
+    <li><strong>Logits</strong> come out of the last matmul (the LM head): hidden state <code>(B, 4096) @ (4096, 128256)</code> → <code>(B, 128256)</code> for Llama 3 8B. One score per token in the vocabulary. They can be any real number.</li>
+    <li><strong>All outputs are positive and sum to 1.</strong> Bigger logit, bigger probability, and the gap is exponential: a logit 1 higher means e ≈ 2.72× the probability.</li>
+    <li><strong>Shift-invariant:</strong> <code>softmax(z + c) = softmax(z)</code>. The e<sup>c</sup> cancels top and bottom. Our example below gives the same <code>[0.808, 0.109, 0.066, 0.015, 0.002]</code> with or without +100 added.</li>
+    <li><strong>Order-preserving:</strong> exp is increasing, so the biggest logit is always the biggest probability. <code>argmax(softmax(z)) = argmax(z)</code>.</li>
+  </ul>
+  <div class="blk mint">
+    <span class="tag">Engineer's view</span>
+    <p>Greedy decoding (temperature 0) is <code>argmax(logits)</code>, full stop. Skip the softmax entirely; it changes nothing. Engines also treat T = 0 as a special case for a second reason: you can't divide by zero.</p>
+  </div>
+
+  <h2><span class="no">02</span>Temperature: one division before softmax</h2>
+  <div class="formula"><span>p = softmax(z / T)</span><span class="say">T &lt; 1 sharpens, T = 1 leaves it alone, T &gt; 1 flattens</span></div>
+  <figure class="fig">
+    <p class="fig-hint">Drag the slider. Probabilities are computed live in your browser from the five logits on the left.</p>
+    {{FIG_TEMP}}
+    <div class="tp-ctl"><span>T</span><input type="range" id="tp-slider" min="0.05" max="3" step="0.05" value="1" aria-label="Temperature"><span class="tv" id="tp-tval">1.00</span></div>
+    <div class="readout" id="tp-readout"></div>
+    <figcaption><b>Five illustrative logits after "The capital of France is".</b> Dividing by a small T stretches the gaps between logits, so the top token takes almost everything. Dividing by a large T squeezes them, so the tail gets real probability.</figcaption>
+  </figure>
+  <p>The same logits at several temperatures (computed in NumPy and in the generator; they agree):</p>
+  {{TEMP_TABLE}}
+  <ul>
+    <li><strong>T → 0</strong> puts all mass on the top token: greedy. At T = 0.1 it's already 1.000 to three decimals.</li>
+    <li><strong>T = 1</strong> is the model's own distribution. This is the one perplexity and logprobs are measured on.</li>
+    <li><strong>T &gt; 1</strong> flattens toward uniform. At T = 5, "a" goes from 0.2% to 9.9%. That's where incoherent output comes from.</li>
+    <li>Temperature, repetition penalties and logit bias all act on <strong>logits, before softmax</strong>. Top-k and top-p then cut the tail; they get their own topic on sampling.</li>
+  </ul>
+
+  <h2><span class="no">03</span>Overflow, and the subtract-the-max trick</h2>
+  <figure class="fig">
+    {{FIG_STABLE}}
+    <figcaption><b>The stable pipeline: subtract max, exp, sum, divide.</b> The values shown are what an FP16 kernel holds at each stage. The bottom row is the same input done naively: the first exp is already infinite.</figcaption>
+  </figure>
+  <div class="stats">
+    <div class="stat peach"><div class="v">x &gt; 11.09</div><div class="k">exp(x) overflows in FP16 (max 65,504; ln 65,504 = 11.09). exp(11.08) = 64,861, exp(11.1) = inf.</div></div>
+    <div class="stat butter"><div class="v">x &gt; 88.72</div><div class="k">exp(x) overflows in FP32 (max 3.4 × 10³⁸). exp(88.7) = 3.33 × 10³⁸, exp(88.8) = inf. BF16 has the same range.</div></div>
+    <div class="stat mint"><div class="v">≤ 1</div><div class="k">every exp after subtracting the max. The largest term is exactly e⁰ = 1, so the sum is between 1 and V.</div></div>
+  </div>
+  <ul>
+    <li><strong>Why it's exact, not an approximation:</strong> it's shift invariance with c = −max. Same math, safe numbers.</li>
+    <li>You can't bound the inputs in advance: attention scores, long prompts, and fine-tuned or quantized models can all produce large values. One overflow gives <code>inf / inf = NaN</code>, and a NaN logit row means the sampler can't pick a token.</li>
+    <li>Every serious kernel does this: PyTorch's <code>softmax</code>, FlashAttention, your Rust engine. Never write <code>exp(x) / exp(x).sum()</code>.</li>
+  </ul>
+
+  <h2><span class="no">04</span>Do it in FP32, and work in logs</h2>
+  <p>BF16 has FP32's range, so overflow isn't its problem. <strong>Precision is.</strong> BF16 keeps 8 significant bits: <code>256 + 1 = 256</code> in BF16 (and <code>2048 + 1 = 2048</code> in FP16). A running sum stops growing once it's large compared to each new term.</p>
+  <table class="tbl">
+    <tr><th>Sum of exp(z − max) over 128,256 random logits (std 2), added one by one</th><th class="num">Result</th></tr>
+    <tr><td>Exact (FP64)</td><td class="num">75.115</td></tr>
+    <tr class="hl"><td>FP32 running sum</td><td class="num">75.113</td></tr>
+    <tr><td>BF16 running sum</td><td class="num">18.125</td></tr>
+  </table>
+  <ul>
+    <li>A BF16 denominator that's 4× too small makes every probability 4× too big. GPU kernels use tree reductions, which helps, but the rule stands: <strong>upcast to FP32 for softmax</strong>, even when the model runs in BF16 or FP16.</li>
+    <li>Hugging Face's eager Llama attention does exactly this: <code>softmax(attn_weights, dim=-1, dtype=torch.float32).to(query.dtype)</code>. vLLM's sampler likewise copies logits to FP32 before applying sampling parameters.</li>
+  </ul>
+  <div class="formula"><span>logsumexp(z) = m + log Σ exp(zᵢ − m)</span><span class="say">m = max(z): the same max trick, in log space</span></div>
+  <div class="formula"><span>log_softmax(z) = z − logsumexp(z)</span><span class="say">never compute log(softmax(z)) in two steps</span></div>
+  <ul>
+    <li>For <code>z = [1000, 999, 997]</code>, naive <code>log(exp(z) / sum)</code> gives <code>[nan, nan, nan]</code>. The stable form gives <code>[−0.349, −1.349, −3.349]</code>.</li>
+    <li><strong>Why logs at all:</strong> the probability of a sequence is a product. 200 tokens at 0.5 each is 6.2 × 10⁻⁶¹, which is <strong>0 in FP32</strong> (smallest value ≈ 1.4 × 10⁻⁴⁵). In logs it's just a sum: −138.6. Beam search and sequence scoring add logprobs, never multiply probabilities.</li>
+  </ul>
+
+  <h2><span class="no">05</span>Where softmax runs in an LLM</h2>
+  <table class="tbl">
+    <tr><th>Place</th><th>Input shape</th><th>Softmax over</th><th>When</th></tr>
+    <tr><td>Output distribution</td><td class="mono">(B, V)</td><td>the vocabulary, V = 128,256</td><td>once per generated token, after the last layer (skipped for greedy)</td></tr>
+    <tr><td>Attention weights</td><td class="mono">(B, H, T, T)</td><td>the keys, one row per query</td><td>every head, every layer, every step</td></tr>
+  </table>
+  <figure class="fig">
+    {{FIG_ATTN}}
+    <figcaption><b>Softmax inside attention, row by row.</b> The causal mask is applied <em>before</em> softmax by setting future positions to −∞. exp(−∞) = 0, so they get exactly zero weight and the rest of the row still sums to 1. Scores are a seeded random example.</figcaption>
+  </figure>
+  <ul>
+    <li>Mask by adding −∞ to the scores, never by zeroing probabilities after softmax: zeroing afterwards leaves rows that no longer sum to 1.</li>
+    <li>In decode, a new token's query is a single row <code>(B, H, 1, T)</code>. It sees all earlier keys, so it needs no causal mask.</li>
+    <li>Llama 3 8B has 32 query heads and 32 layers, so every decode step runs 32 × 32 = 1,024 attention softmaxes per sequence (one row each).</li>
+  </ul>
+
+  <h2><span class="no">06</span>The logits tensor is bigger than you think</h2>
+  <div class="stats">
+    <div class="stat sky"><div class="v">0.51 MB</div><div class="k">logits per sequence per step: 128,256 × 4 bytes (FP32)</div></div>
+    <div class="stat butter"><div class="v">131 MB</div><div class="k">for a decode batch of 256 sequences, every step</div></div>
+    <div class="stat peach"><div class="v">4.2 GB</div><div class="k">logits for every position of one 8,192-token prompt</div></div>
+    <div class="stat mint"><div class="v">1.05 GFLOPs</div><div class="k">LM head per token: 2 × 4,096 × 128,256</div></div>
+  </div>
+  <ul>
+    <li><strong>In prefill, compute logits only for the last position.</strong> That's the only one you sample from. All positions for an 8,192-token prompt would cost 4.2 GB and 8.6 TFLOPs of LM-head work you throw away.</li>
+    <li>Hugging Face exposes this as <code>logits_to_keep</code>; serving engines do it by gathering the last hidden state of each sequence before the LM head.</li>
+    <li>The exceptions: <strong>prompt logprobs</strong> (an API option) and perplexity evals need every position. Treat those as a separate, more expensive path.</li>
+    <li>Big vocabularies make this worse: Llama 3's 128K vocab is 4× Llama 2's 32K. The LM head is the single biggest matmul in Llama 3 8B.</li>
+  </ul>
+
+  <h2><span class="no">07</span>Softmax is memory-bound, and attention's is quadratic</h2>
+  <ul>
+    <li><strong>Per element:</strong> about 5 cheap operations (max, subtract, exp, add, divide) against 4 bytes read and 4 written in FP32. Under 1 FLOP per byte, far below the H100's ≈ 295 balance point (topic 1). Its speed is set by memory bandwidth.</li>
+    <li><strong>Naive softmax reads the data three times:</strong> one pass for the max, one for the sum, one to divide. Fast kernels fuse these passes so the data is read fewer times.</li>
+    <li><strong>Attention materialises a T × T score matrix per head.</strong> At T = 8,192 that's 67 M entries, 268 MB in FP32, per head. Times 32 heads: 8.6 GB for one layer of one sequence.</li>
+  </ul>
+  <table class="tbl">
+    <tr><th>Context T</th><th class="num">Scores per head</th><th class="num">FP32, one head</th><th class="num">FP32, 32 heads (one layer)</th></tr>
+    <tr><td class="mono">4,096</td><td class="num">16.8 M</td><td class="num">67 MB</td><td class="num">2.1 GB</td></tr>
+    <tr><td class="mono">8,192</td><td class="num">67.1 M</td><td class="num">268 MB</td><td class="num">8.6 GB</td></tr>
+    <tr><td class="mono">32,768</td><td class="num">1.07 B</td><td class="num">4.3 GB</td><td class="num">137 GB</td></tr>
+  </table>
+  <div class="blk butter">
+    <span class="tag">Always remember</span>
+    <p>Doubling the context quadruples the score matrix. Production attention kernels don't materialise it. The fix is to never hold a whole row at once, which needs a softmax that works in pieces.</p>
+  </div>
+
+  <h2><span class="no">08</span>Online softmax: a running max and sum, block by block</h2>
+  <p>Keep two numbers per row: the running max <strong>m</strong> and the running sum <strong>l</strong> of exp(x − m). When a new block raises the max, the old sum was computed against the wrong max, so rescale it.</p>
+  <div class="formula"><span>m′ = max(m, max(block))</span><span class="say">new running max</span></div>
+  <div class="formula"><span>l′ = l · e^(m − m′) + Σ e^(xᵢ − m′)</span><span class="say">rescale the old sum, add the new block</span></div>
+  <figure class="fig">
+    {{FIG_ONLINE}}
+    <figcaption><b>Blocks are processed left to right; only m and l are carried.</b> In block 2 the max jumps from 4 to 6, so the old sum is multiplied by e<sup>−2</sup> = 0.1353 before the new terms are added. In block 3 the max doesn't change, so the rescale factor is 1.</figcaption>
+  </figure>
+  <div class="codeblk">import numpy as np
+x = np.array([2.0, 4.0, 1.0, 3.0, 6.0, 0.5, 5.0, 2.5])
+m, l = -np.inf, 0.0
+for b in (x[0:3], x[3:6], x[6:8]):
+    m_new = max(m, b.max())
+    l = l * np.exp(m - m_new) + np.exp(b - m_new).sum()
+    m = m_new
+p_online = np.exp(x - m) / l
+e = np.exp(x - x.max()); p_ref = e / e.sum()
+print(np.abs(p_online - p_ref).max())    <span class="c"># 0.0</span></div>
+  <ul>
+    <li><strong>Attention version:</strong> carry the output accumulator too. <code>o′ = o · e^(m − m′) + Σ e^(xᵢ − m′) vᵢ</code>, and divide by l at the end. Over 4,096 random scores in 16 blocks of 256, with 128-wide values, it matches the regular result to 8.6 × 10⁻¹⁶ (float64 rounding).</li>
+    <li>This is <strong>exact</strong>, not an approximation. It's the shift-invariance trick applied incrementally.</li>
+    <li><strong>Why it matters:</strong> the T × T matrix never has to exist. Each block of scores lives in on-chip SRAM, gets folded into m, l and o, and is discarded. That is the core of <strong>FlashAttention</strong>, which gets its own topic later.</li>
+  </ul>
+
+  <h2><span class="no">09</span>Logprobs, perplexity and cross-entropy</h2>
+  <div class="formula"><span>perplexity = exp( −mean log p(correct token) )</span><span class="say">exp of the mean negative log-likelihood</span></div>
+  <ul>
+    <li><strong>APIs return logprobs</strong> (OpenAI-style <code>logprobs</code> / <code>top_logprobs</code>) because they're stable to store and add up, and they give clients confidence scores, classification by comparing options, and evals.</li>
+    <li><strong>Intuition:</strong> perplexity is the effective number of choices per token. Uniform guessing over Llama 3's vocabulary gives exactly 128,256. Five tokens with logprobs −0.05, −1.2, −0.3, −2.5, −0.8 give a mean NLL of 0.97 and a perplexity of 2.64.</li>
+    <li><strong>Quantization check:</strong> run the same text through the BF16 and the quantized model and compare perplexity. llama.cpp's <code>perplexity</code> tool does this on WikiText-2 by convention, and can also report KL divergence from the FP16 logits. Only compare models with the same tokenizer.</li>
+    <li><strong>Cross-entropy</strong> is the training loss: −log p(correct token), averaged. It's the same number as the mean NLL, so perplexity = exp(cross-entropy). Inference never computes it, except in evals.</li>
+  </ul>
+  <div class="blk peach">
+    <span class="tag">Common mistake</span>
+    <p>Reporting logprobs after temperature or top-p were applied, without saying so. Those are the sampler's distribution, not the model's. Decide which one your API returns, document it, and keep it fixed: users build classifiers on top of these numbers.</p>
+  </div>
+
+  <h2><span class="no">10</span>Engineer's checklist</h2>
+  <div class="pair">
+    <div class="blk mint">
+      <span class="tag">Do this</span>
+      <ul>
+        <li>Subtract the row max before exp. Every time, in every kernel.</li>
+        <li>Upcast to FP32 for softmax, logsumexp and the sampler's logits, then cast back if needed.</li>
+        <li>Greedy: <code>argmax(logits)</code>, no softmax. Special-case T = 0.</li>
+        <li>In prefill, run the LM head on the last position only, unless prompt logprobs were requested.</li>
+        <li>Use <code>log_softmax</code> / <code>logsumexp</code> for anything involving logs.</li>
+        <li>Test your engine's softmax with logits of 1,000 and with a fully masked row.</li>
+      </ul>
+    </div>
+    <div class="blk peach">
+      <span class="tag">Common mistakes</span>
+      <ul>
+        <li><code>exp(x) / exp(x).sum()</code> with no max subtraction: NaN as soon as a score passes 11.09 in FP16.</li>
+        <li>Summing exps in BF16: the denominator silently comes out too small.</li>
+        <li>A row where every entry is −∞ (e.g. a padding query): max is −∞, x − max is NaN, the whole row is NaN. Guard it, or use a large finite negative instead of −∞.</li>
+        <li>Masking after softmax instead of before.</li>
+        <li>Computing logits for every prompt position "because it's easy": gigabytes of memory for nothing.</li>
+      </ul>
+    </div>
+  </div>
+  <div class="blk sky">
+    <span class="tag">Say it in an interview</span>
+    <ul>
+      <li>"Softmax is shift-invariant, so we subtract the max for stability at zero cost in accuracy, and order-preserving, so greedy is just argmax over logits."</li>
+      <li>"Softmax is memory-bound. In attention the naive version materialises a T × T matrix per head, which is quadratic memory. Online softmax keeps a running max and sum and rescales, so FlashAttention can process keys in tiles without ever storing the full matrix."</li>
+      <li>"With a 128K vocabulary the logits are half a megabyte per sequence per step in FP32, so in prefill we only project the last position."</li>
+    </ul>
+  </div>
+
+  <div class="next">
+    <a href="03-neural-network-forward-pass.html">← Previous<b>3 · Neural network forward pass</b></a>
+    <a href="05-training-vs-inference.html" style="text-align:right">Next<b>5 · Training vs inference</b></a>
+  </div>
+</div>
+<script src="../assets/site.js?v=1"></script>
+<script>{{TEMP_JS}}</script>
+</body>
+</html>

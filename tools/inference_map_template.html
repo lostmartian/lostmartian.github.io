@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Inference Engineering · Learning Log</title>
+<script src="assets/theme.js?v=10"></script>
+<link rel="stylesheet" href="assets/site.css?v=4">
+</head>
+<body>
+<div class="page">
+  <div class="top">
+    <a href="index.html">← Learning Log</a>
+    <button class="theme" type="button" id="theme" aria-label="Switch between light and dark mode" title="Light / dark"></button>
+  </div>
+
+  <h1>Inference Engineering</h1>
+  <p class="lede">Everything worth knowing to serve large language models fast and cheaply, in learning order.</p>
+
+  <input class="search" id="q" type="search" placeholder="Search topics, e.g. KV cache, batching, FP8" aria-label="Search topics" autocomplete="off">
+  <p class="count" id="count">__COUNT__ topics</p>
+  <div id="map"></div>
+  <p class="empty" id="empty">No topics match that search.</p>
+
+</div>
+
+<script>
+const PARTS = __DATA__;
+const esc = (s) => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const norm = (s) => s.toLowerCase().replace(/-/g, ' ');
+function hl(text, q) {
+  const t = esc(text);
+  if (!q) return t;
+  const i = norm(text).indexOf(q);
+  if (i < 0) return t;
+  return esc(text.slice(0, i)) + '<mark>' + esc(text.slice(i, i + q.length)) + '</mark>' + esc(text.slice(i + q.length));
+}
+function render() {
+  const q = norm(document.getElementById('q').value.trim());
+  let shown = 0, total = 0, html = '';
+  for (const p of PARTS) {
+    const items = p.items.filter(it => {
+      total++;
+      return !q || norm(it.name + ' ' + it.hint + ' ' + p.title).includes(q);
+    });
+    if (!items.length) continue;
+    shown += items.length;
+    html += `<section class="part"><h2>${esc(p.title)}<span>${p.items[0].n}–${p.items[p.items.length - 1].n}</span></h2>` +
+      (q ? '' : `<p class="blurb">${esc(p.blurb)}</p>`) + '<ol class="topics">' +
+      items.map(it => `<li class="topic${it.url ? '' : ' dim'}"><span class="n">${it.n}</span><div><div class="t">${it.url ? `<a class="has-note" href="${it.url}">${hl(it.name, q)}</a>` : hl(it.name, q)}</div>` +
+        `<div class="h">${hl(it.hint, q)}</div></div></li>`).join('') + '</ol></section>';
+  }
+  document.getElementById('map').innerHTML = html;
+  document.getElementById('count').textContent = q ? `${shown} of ${total} topics` : `${total} topics`;
+  document.getElementById('empty').style.display = shown ? 'none' : 'block';
+}
+document.getElementById('q').addEventListener('input', render);
+render();
+</script>
+<script src="assets/site.js?v=1"></script>
+</body>
+</html>
