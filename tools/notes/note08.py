@@ -289,6 +289,9 @@ for k, v in SUBS.items():
     assert k in PAGE, k
     PAGE = PAGE.replace(k, v)
 assert "{{" not in PAGE
+import sys; sys.path.insert(0, "tools/notes")
+from highlight import highlight
+PAGE = highlight(PAGE)
 open("inference/08-next-token-prediction.html", "w").write(PAGE)
 print("built inference/08-next-token-prediction.html")
 for d in SENTS:

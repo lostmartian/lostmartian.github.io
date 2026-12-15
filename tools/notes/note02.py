@@ -365,5 +365,8 @@ PAGE = open("tools/notes/note02_body.html").read()
 PAGE = (PAGE.replace("{{FIG_AXES}}", fig_axes()).replace("{{FIG_BROADCAST}}", fig_broadcast())
         .replace("{{FIG_REDUCE}}", fig_reduce()).replace("{{FIG_HEADS}}", fig_heads())
         .replace("{{FIG_KVCACHE}}", fig_kvcache()).replace("{{BC_JS}}", BC_JS))
+import sys; sys.path.insert(0, "tools/notes")
+from highlight import highlight
+PAGE = highlight(PAGE)
 open("inference/02-tensors-shapes-broadcasting.html", "w").write(PAGE)
 print("built inference/02-tensors-shapes-broadcasting.html")

@@ -237,5 +237,8 @@ PAGE = open("tools/notes/note01_body.html").read()
 PAGE = (PAGE.replace("{{FIG_OBJECTS}}", fig_objects()).replace("{{FIG_MATMUL}}", fig_matmul())
         .replace("{{FIG_INTENSITY}}", fig_intensity()).replace("{{FIG_BATCH}}", fig_batch())
         .replace("{{FIG_LAYOUT}}", fig_layout()).replace("{{MM_JS}}", MM_JS))
+import sys; sys.path.insert(0, "tools/notes")
+from highlight import highlight
+PAGE = highlight(PAGE)
 open("inference/01-vectors-matrices-matmul.html", "w").write(PAGE)
 print("built inference/01-vectors-matrices-matmul.html")

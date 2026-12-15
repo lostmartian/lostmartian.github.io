@@ -6,7 +6,7 @@
 <title>Tensors, shapes and broadcasting · Inference Engineering</title>
 <script src="../assets/theme.js?v=10"></script>
 <link rel="stylesheet" href="../assets/site.css?v=4">
-<link rel="stylesheet" href="../assets/note.css?v=1">
+<link rel="stylesheet" href="../assets/note.css?v=2">
 <style>
   .note pre.code { font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; line-height: 1.6; background: var(--stone); border: 1px solid var(--stone-line); border-radius: 12px; padding: 14px 18px; margin: 16px 0; overflow-x: auto; max-width: 860px; }
   .note pre.code code { background: none; border: none; padding: 0; font-size: inherit; }
@@ -30,30 +30,30 @@
 
   <p class="kicker">Topic 2 · Foundations</p>
   <h1>Tensors, shapes and broadcasting</h1>
-  <p class="lede">Model code is mostly moving numbers between shapes. Know which axis is which, how small tensors stretch, and which operations copy memory, and most shape bugs never happen.</p>
+  <p class="lede">Model code is mostly moving numbers between shapes. If you know which axis is which, how small tensors stretch, and which operations copy memory, most shape bugs never happen.</p>
   <p class="meta"><span><b>14 min</b></span><span>Go deeper: <a href="https://numpy.org/doc/stable/user/basics.broadcasting.html" target="_blank" rel="noopener">NumPy, Broadcasting</a></span><span><a href="https://www.youtube.com/watch?v=PaCmpygFfXo&amp;t=2177s" target="_blank" rel="noopener">Andrej Karpathy, building makemore (broadcasting at 36:17)</a></span><span><a href="https://rockt.ai/2018/04/30/einsum" target="_blank" rel="noopener">Tim Rocktäschel, Einsum is all you need</a></span></p>
 
   <div class="blk sky">
     <span class="tag">In short</span>
     <ul>
-      <li>An LLM's activations are <code>(B, T, d)</code>; inside attention they are <code>(B, H, T, hd)</code>. <code>axis=-1</code> is always the features.</li>
-      <li><strong>Broadcasting:</strong> line shapes up from the right; each pair must be equal or 1. Size-1 axes stretch for free (stride 0, no copy).</li>
-      <li><strong>Reductions</strong> remove the axis you name. Never reduce over the batch axis: that's what keeps users' requests independent.</li>
-      <li><code>reshape</code> and <code>transpose</code> can give the same shape with different numbers. Splitting heads needs both, in that order.</li>
-      <li>Views are free; copies cost memory and bandwidth. Growing a KV cache by concatenation copies the whole cache every step.</li>
+      <li>An LLM's activations have shape <code>(B, T, d)</code>, and inside attention they are <code>(B, H, T, hd)</code>. <code>axis=-1</code> always means the features.</li>
+      <li><strong>Broadcasting:</strong> you line the shapes up from the right, and each pair of sizes must be equal or 1. Size-1 axes stretch for free, because they get stride 0 and nothing is copied.</li>
+      <li><strong>Reductions</strong> remove the axis you name. Never reduce over the batch axis, because that is what keeps users' requests independent.</li>
+      <li><code>reshape</code> and <code>transpose</code> can give the same shape with different numbers in it. Splitting heads needs both, in that order.</li>
+      <li>Views are free, but copies cost memory and bandwidth. Growing a KV cache (the stored keys and values of earlier tokens) by concatenation copies the whole cache at every step.</li>
     </ul>
   </div>
 
   <h2><span class="no">01</span>Tensors and their axes</h2>
-  <p>Topic 1 covered vectors, matrices and how they sit in memory (strides, row-major). A <strong>tensor</strong> is the same idea with more axes: a stack of matrices.</p>
+  <p>Topic 1 covered vectors, matrices and how they sit in memory (strides, row-major). A <strong>tensor</strong> is the same idea with more axes, like a stack of matrices.</p>
   <figure class="fig">
     {{FIG_AXES}}
     <figcaption><b>Two shapes cover most of an LLM.</b> Between layers every token is a row of d numbers, and requests are stacked along axis 0. Attention cuts each row into H slices of hd numbers and treats each slice as its own little matrix.</figcaption>
   </figure>
   <ul>
-    <li><strong>Name your axes</strong> in comments: <code># (B, T, d)</code>. B = requests in the batch, T = tokens, d = model width, H = heads, hd = head size, V = vocabulary.</li>
-    <li><strong>Negative axes count from the right.</strong> <code>axis=-1</code> means "the features" whether the tensor is <code>(d,)</code>, <code>(T, d)</code> or <code>(B, H, T, hd)</code>. Write norms and softmax with <code>-1</code> and they work at any rank.</li>
-    <li>Decode is the same code with <strong>T = 1</strong>: one new token per request, shape <code>(B, 1, d)</code>.</li>
+    <li><strong>Name your axes</strong> in comments, like <code># (B, T, d)</code>. Here B is the number of requests in the batch, T the number of tokens, d the model width, H the number of heads, hd the head size and V the vocabulary size.</li>
+    <li><strong>Negative axes count from the right.</strong> <code>axis=-1</code> means "the features" whether the tensor is <code>(d,)</code>, <code>(T, d)</code> or <code>(B, H, T, hd)</code>, so if you write norms and softmax with <code>-1</code>, they work at any rank (number of axes).</li>
+    <li>Decode runs the same code with <strong>T = 1</strong>: each request adds one new token, so the shape is <code>(B, 1, d)</code>.</li>
   </ul>
 
   <h2><span class="no">02</span>Broadcasting: the rule</h2>
@@ -61,7 +61,7 @@
   <div class="formula"><span>align right · pad the shorter shape with 1s · each pair: equal, or one of them is 1</span><span class="say">the 1 stretches to match; anything else is an error</span></div>
   <figure class="fig">
     {{FIG_BROADCAST}}
-    <figcaption><b>Three stretch patterns, all from one rule.</b> A missing axis counts as 1. Real values from NumPy: <code>np.arange(12).reshape(3, 4) + [10, 20, 30, 40]</code> and so on.</figcaption>
+    <figcaption><b>Three stretch patterns, all from one rule.</b> A missing axis counts as 1. The values shown are real NumPy output, from expressions like <code>np.arange(12).reshape(3, 4) + [10, 20, 30, 40]</code>.</figcaption>
   </figure>
   <figure class="fig">
     <p class="fig-hint">Type two shapes, or click an example.</p>
@@ -77,29 +77,25 @@
   </figure>
   <pre class="code"><code>np.zeros((3, 4)) + np.zeros(3)
 <span class="x">ValueError: operands could not be broadcast together with shapes (3,4) (3,)</span></code></pre>
-  <p>Lined up from the right, 4 meets 3. To add a value per <em>row</em>, the 3 must be a column: shape <code>(3, 1)</code>.</p>
+  <p>Lined up from the right, the 4 meets the 3, and they don't match. To add one value per <em>row</em>, the 3 must be a column, with shape <code>(3, 1)</code>.</p>
 
   <h2><span class="no">03</span>Broadcasting in practice</h2>
   <h3>Where you meet it in an LLM</h3>
   <table class="tbl">
     <tr><th>Operation</th><th>Shapes</th><th>What stretches</th></tr>
-    <tr><td>Bias add (GPT-2; Llama has <code>attention_bias: false</code>)</td><td class="mono">(B, T, d) + (d,)</td><td>One bias row, reused for every token of every request</td></tr>
-    <tr><td>Per-token scale (RMSNorm's 1/rms)</td><td class="mono">(B, T, d) * (B, T, 1)</td><td>One number per token, across its d features</td></tr>
-    <tr><td>Norm weight (RMSNorm's γ)</td><td class="mono">(B, T, d) * (d,)</td><td>One weight per feature, shared by every token</td></tr>
-    <tr><td>Causal mask</td><td class="mono">(B, H, T, T) + (T, T)</td><td>One mask over every request and every head</td></tr>
+    <tr><td>Bias add (GPT-2; Llama has <code>attention_bias: false</code>)</td><td class="mono">(B, T, d) + (d,)</td><td>One bias row is reused for every token of every request.</td></tr>
+    <tr><td>Per-token scale (RMSNorm's 1/rms)</td><td class="mono">(B, T, d) * (B, T, 1)</td><td>One number per token is applied across all of its d features.</td></tr>
+    <tr><td>Norm weight (RMSNorm's γ)</td><td class="mono">(B, T, d) * (d,)</td><td>One weight per feature is shared by every token.</td></tr>
+    <tr><td>Causal mask</td><td class="mono">(B, H, T, T) + (T, T)</td><td>One mask is applied to every request and every head.</td></tr>
   </table>
-  <p>Hugging Face's Llama code does exactly the RMSNorm line: <code>variance = hidden_states.pow(2).mean(-1, keepdim=True)</code>, then multiplies by <code>torch.rsqrt(variance + eps)</code>. That <code>(B, T, 1)</code> is broadcasting doing the work.</p>
+  <p>Hugging Face's Llama code does exactly what the RMSNorm row describes: it computes <code>variance = hidden_states.pow(2).mean(-1, keepdim=True)</code>, then multiplies by <code>torch.rsqrt(variance + eps)</code>. That <code>(B, T, 1)</code> shape is broadcasting doing the work.</p>
 
   <h3>The silent bug: (n,) vs (n, 1)</h3>
   <pre class="code"><code>pred   = np.array([1., 2., 3.])          <span class="c"># (3,)</span>
 target = np.array([[1.], [2.], [3.]])    <span class="c"># (3, 1)</span>
 (pred - target).shape                    <span class="o"># (3, 3)</span>
 ((pred - target) ** 2).mean()            <span class="o"># 1.3333333333333333   (should be 0.0)</span></code></pre>
-  <ul>
-    <li><code>(3,)</code> lines up as <code>(1, 3)</code>; against <code>(3, 1)</code> both stretch, and you get every pair: a <strong>3 × 3 grid</strong>. No error, plausible-looking number, wrong answer.</li>
-    <li>With n = 4,096 the grid has 16.8 M entries. Sometimes the only symptom is a memory spike.</li>
-    <li>Guard: <code>assert a.shape == b.shape</code> before element-wise ops where you expect no stretching.</li>
-  </ul>
+  <p>A <code>(3,)</code> array lines up as <code>(1, 3)</code>, so against <code>(3, 1)</code> both arrays stretch and you get every pair: a <strong>3 × 3 grid</strong>. There is no error and the number looks plausible, but the answer is wrong. With n = 4,096 the grid has 16.8 M entries, and sometimes the only symptom is a memory spike. To guard against it, put <code>assert a.shape == b.shape</code> before element-wise operations where you expect no stretching.</p>
 
   <h3>Broadcasting copies nothing</h3>
   <pre class="code"><code>bias = np.arange(4096, dtype=np.float32)
@@ -107,27 +103,25 @@ big  = np.broadcast_to(bias, (8, 2048, 4096))
 big.strides                   <span class="o"># (0, 0, 4)</span>
 np.shares_memory(big, bias)   <span class="o"># True</span>
 bias.nbytes                   <span class="o"># 16384   (a real copy would be 268,435,456 bytes)</span></code></pre>
-  <ul>
-    <li><strong>Stride 0</strong> on an axis means "moving along this axis doesn't move in memory": the same 4,096 numbers are read again. PyTorch's <code>expand()</code> works the same way; its docs say it sets the stride to 0 and allocates no memory.</li>
-    <li>Real use: Llama 3 8B has 32 query heads but only 8 KV heads. Hugging Face's <code>repeat_kv</code> inserts a size-1 axis and <code>expand</code>s it ×4 (stride 0, no copy). Its very next line is a <code>reshape</code> to 32 heads, and that one <em>does</em> copy, which is one reason fused attention kernels (FlashAttention) accept the 8 KV heads directly instead.</li>
-  </ul>
+  <p><strong>Stride 0</strong> on an axis means that moving along this axis doesn't move in memory, so the same 4,096 numbers are read again. PyTorch's <code>expand()</code> works the same way: its docs say it sets the stride to 0 and allocates no memory.</p>
+  <p>Here is a real use. Llama 3 8B has 32 query heads but only 8 KV heads, so Hugging Face's <code>repeat_kv</code> inserts a size-1 axis and <code>expand</code>s it ×4 (stride 0, no copy). Its very next line, though, is a <code>reshape</code> to 32 heads, and that one <em>does</em> copy. This is one reason fused attention kernels (FlashAttention) accept the 8 KV heads directly instead.</p>
   <div class="blk butter">
     <span class="tag">Always remember</span>
-    <p>The <em>input</em> is free, but the <em>output</em> of the operation is a real, full-size tensor. <code>(B, H, T, T) + (T, T)</code> allocates a <code>(B, H, T, T)</code> result.</p>
+    <p>The <em>input</em> is free, but the <em>output</em> of the operation is a real, full-size tensor: <code>(B, H, T, T) + (T, T)</code> allocates a <code>(B, H, T, T)</code> result.</p>
   </div>
 
   <h2><span class="no">04</span>Reductions: the axis you name disappears</h2>
   <figure class="fig">
     {{FIG_REDUCE}}
-    <figcaption><b><code>sum</code>, <code>mean</code>, <code>max</code> and <code>argmax</code> all follow one rule:</b> the named axis is collapsed, every other axis survives. <code>argmax</code> returns a position (an integer index), not a value, and that position over the vocabulary is the token id.</figcaption>
+    <figcaption><b><code>sum</code>, <code>mean</code>, <code>max</code> and <code>argmax</code> all follow one rule:</b> the named axis is collapsed and every other axis survives. <code>argmax</code> returns a position (an integer index) rather than a value, and that position over the vocabulary is the token id.</figcaption>
   </figure>
   <ul>
-    <li><strong>keepdims=True</strong> leaves a 1 where the axis was, so the result broadcasts straight back: <code>(B, T, d) / (B, T, 1)</code>. Without it you get <code>(B, T)</code>, which lines up against the wrong axes.</li>
-    <li><strong>Greedy decoding</strong> is one line: <code>next_ids = logits[:, -1, :].argmax(axis=-1)</code> → shape <code>(B,)</code>, one token per request.</li>
+    <li><strong>keepdims=True</strong> leaves a 1 where the axis was, so the result broadcasts straight back, as in <code>(B, T, d) / (B, T, 1)</code>. Without it you get <code>(B, T)</code>, which lines up against the wrong axes.</li>
+    <li><strong>Greedy decoding</strong> (always picking the highest-scoring token) is one line: <code>next_ids = logits[:, -1, :].argmax(axis=-1)</code>, which gives shape <code>(B,)</code>, one token per request.</li>
   </ul>
 
   <h3>The square-matrix trap</h3>
-  <p>Normalizing rows so each sums to 1 (what softmax does at the end). Forget <code>keepdims</code> and a square matrix still "works":</p>
+  <p>Suppose you normalize rows so that each one sums to 1, which is what softmax does at the end. If you forget <code>keepdims</code>, a square matrix still "works":</p>
   <pre class="code"><code>P = np.array([[1., 3.], [2., 6.]])
 P.sum(axis=1)                            <span class="o"># [4. 8.]   shape (2,)</span>
 
@@ -138,36 +132,28 @@ right.sum(axis=1)                        <span class="o"># [1. 1.]</span>
 wrong = P / P.sum(axis=1)
 wrong.tolist()                           <span class="o"># [[0.25, 0.375], [0.5, 0.75]]</span>
 wrong.sum(axis=1)                        <span class="o"># [0.625 1.25 ]   rows don't sum to 1</span></code></pre>
-  <ul>
-    <li>Without keepdims, <code>(2,)</code> lines up as a <strong>row</strong>, so column j is divided by the sum of row j. On a non-square matrix this raises an error; on a square one it silently gives garbage.</li>
-    <li>Attention score matrices are <code>(T, T)</code>: square. This is exactly where it bites.</li>
-  </ul>
+  <p>Without keepdims, the <code>(2,)</code> result lines up as a <strong>row</strong>, so column j is divided by the sum of row j. On a non-square matrix this raises an error, but on a square one it silently gives garbage. Attention score matrices are <code>(T, T)</code>, which is square, so this is exactly where it bites.</p>
   <div class="blk mint">
     <span class="tag">Engineer's view: never reduce across the batch axis</span>
-    <ul>
-      <li>Every reduction in a transformer runs over <code>-1</code> (features in norms, keys in softmax) or over tokens of the <em>same</em> request. None touches axis 0.</li>
-      <li>That's why a request gets the same answer whatever it's batched with. Checked in NumPy: an RMSNorm over <code>axis=-1</code> gives row 2 the identical result alone or in a batch of 4 (<code>True</code>); a norm over the whole tensor doesn't (<code>False</code>).</li>
-      <li>In your engine, test this directly: run a request alone and inside a full batch, and compare the outputs. (GPU kernels can still differ in the last bits when batch size changes the order of additions. That's a separate topic.)</li>
-    </ul>
+    <p>Every reduction in a transformer runs over <code>-1</code> (the features in norms, the keys in softmax) or over tokens of the <em>same</em> request, and none of them touches axis 0. That is why a request gets the same answer whatever it is batched with. This was checked in NumPy: an RMSNorm over <code>axis=-1</code> gives row 2 the identical result alone or in a batch of 4 (<code>True</code>), while a norm over the whole tensor doesn't (<code>False</code>).</p>
+    <p>In your engine, test this directly: run a request alone and inside a full batch, and compare the outputs. (GPU kernels can still differ in the last bits when the batch size changes the order of additions, but that is a separate topic.)</p>
   </div>
 
   <h2><span class="no">05</span>Reshape, transpose and the head split</h2>
-  <p>Both can turn <code>(2, 3)</code> into <code>(3, 2)</code>. They are not the same thing:</p>
+  <p>Both can turn <code>(2, 3)</code> into <code>(3, 2)</code>, but they are not the same thing:</p>
   <pre class="code"><code>A = np.arange(6).reshape(2, 3)    <span class="o"># [[0 1 2]</span>
                                   <span class="o">#  [3 4 5]]</span>
 A.reshape(3, 2).tolist()          <span class="o"># [[0, 1], [2, 3], [4, 5]]   same order, re-cut into rows of 2</span>
 A.T.tolist()                      <span class="o"># [[0, 3], [1, 4], [2, 5]]   rows become columns</span></code></pre>
-  <ul>
-    <li><strong>reshape</strong> keeps the numbers in memory order and re-cuts them. <strong>transpose</strong> changes which axis is which (a stride swap, Topic 1).</li>
-  </ul>
+  <p><strong>reshape</strong> keeps the numbers in memory order and re-cuts them into the new shape, while <strong>transpose</strong> changes which axis is which (a stride swap, as in Topic 1).</p>
   <figure class="fig">
     {{FIG_HEADS}}
-    <figcaption><b>The head split, step by step.</b> The reshape only re-labels: d = 8 becomes H = 2 groups of hd = 4. The transpose moves heads in front of tokens, so each head is a <code>(T, hd)</code> matrix that attention can multiply. From the real run: <code>Q[0, 0].tolist()</code> = <code>[[0, 1, 2, 3], [8, 9, 10, 11], [16, 17, 18, 19]]</code>.</figcaption>
+    <figcaption><b>The head split, step by step.</b> The reshape only re-labels, so d = 8 becomes H = 2 groups of hd = 4. The transpose then moves heads in front of tokens, so that each head is a <code>(T, hd)</code> matrix that attention can multiply. From the real run: <code>Q[0, 0].tolist()</code> = <code>[[0, 1, 2, 3], [8, 9, 10, 11], [16, 17, 18, 19]]</code>.</figcaption>
   </figure>
   <pre class="code"><code><span class="c"># Llama 3 8B: d = 4096, H = 32, hd = 128. B = 2 requests, T = 7 tokens</span>
 q = x.reshape(B, T, 32, 128).transpose(0, 2, 1, 3)   <span class="o"># (2, 32, 7, 128)</span>
 out = q.transpose(0, 2, 1, 3).reshape(B, T, 4096)     <span class="o"># back to (2, 7, 4096), equal to x: True</span></code></pre>
-  <p>Hugging Face writes the same thing in PyTorch: <code>self.q_proj(hidden_states).view(hidden_shape).transpose(1, 2)</code>, and after attention <code>attn_output.transpose(1, 2).contiguous()</code> then <code>reshape</code>.</p>
+  <p>Hugging Face writes the same thing in PyTorch: <code>self.q_proj(hidden_states).view(hidden_shape).transpose(1, 2)</code>, and after attention it does <code>attn_output.transpose(1, 2).contiguous()</code> followed by <code>reshape</code>.</p>
 
   <h3>Transposing for attention scores: swapaxes, not .T</h3>
   <pre class="code"><code>Q = np.zeros((2, 32, 7, 128))       <span class="c"># (B, H, T, hd)</span>
@@ -175,15 +161,12 @@ K = np.zeros((2, 32, 7, 128))       <span class="c"># (B, H, T, hd)</span>
 np.swapaxes(K, -1, -2).shape        <span class="o"># (2, 32, 128, 7)    Kᵀ per head: right</span>
 K.T.shape                           <span class="o"># (128, 7, 32, 2)    every axis reversed: wrong</span>
 (Q @ np.swapaxes(K, -1, -2)).shape  <span class="o"># (2, 32, 7, 7)      scores, one T × T per head</span></code></pre>
-  <ul>
-    <li><code>@</code> on 4-D tensors multiplies the last two axes and treats the rest as a batch of matrices.</li>
-    <li>On anything but 2-D, <code>.T</code> reverses <em>all</em> axes. PyTorch deprecates <code>Tensor.T</code> on non-2-D tensors and points you to <code>.mT</code>; use <code>.transpose(-2, -1)</code> or <code>.mT</code>.</li>
-  </ul>
+  <p>When you apply <code>@</code> to 4-D tensors, it multiplies the last two axes and treats the rest as a batch of matrices. But on anything other than 2-D, <code>.T</code> reverses <em>all</em> the axes. PyTorch deprecates <code>Tensor.T</code> on non-2-D tensors and points you to <code>.mT</code>, so use <code>.transpose(-2, -1)</code> or <code>.mT</code> instead.</p>
 
   <h3>Adding and removing size-1 axes</h3>
   <ul>
-    <li>Add: <code>v[None, :]</code> → <code>(1, 4096)</code>, <code>v[:, None]</code> → <code>(4096, 1)</code>, same as <code>np.expand_dims</code> / <code>unsqueeze</code>. Use it to set up a broadcast on purpose.</li>
-    <li>Remove: <code>squeeze(1)</code> on <code>(2, 1, 4096)</code> → <code>(2, 4096)</code>. Always name the axis. A bare <code>squeeze()</code> on <code>(1, 1, 4096)</code> gives <code>(4096,)</code>, and with batch size 1 it silently drops the batch axis too.</li>
+    <li>To add one, write <code>v[None, :]</code> to get <code>(1, 4096)</code>, or <code>v[:, None]</code> to get <code>(4096, 1)</code>. This is the same as <code>np.expand_dims</code> or <code>unsqueeze</code>, and you use it to set up a broadcast on purpose.</li>
+    <li>To remove one, use <code>squeeze(1)</code>, which turns <code>(2, 1, 4096)</code> into <code>(2, 4096)</code>. Always name the axis: a bare <code>squeeze()</code> on <code>(1, 1, 4096)</code> gives <code>(4096,)</code>, so with batch size 1 it silently drops the batch axis too.</li>
   </ul>
 
   <h2><span class="no">06</span>Slicing, gathering, masking, einsum</h2>
@@ -191,9 +174,7 @@ K.T.shape                           <span class="o"># (128, 7, 32, 2)    every a
   <pre class="code"><code>X = np.zeros((4, 9, 4096))   <span class="c"># (B, T, d) after the last layer</span>
 X[:, -1, :].shape            <span class="o"># (4, 4096)      an integer index drops the axis</span>
 X[:, -1:, :].shape           <span class="o"># (4, 1, 4096)   a slice keeps it</span></code></pre>
-  <ul>
-    <li>After prefill only the last position's logits are needed to pick the next token. Slice <em>before</em> the output layer: logits for a whole 8,192-token prompt are <code>8192 × 128256 × 4</code> bytes = <strong>4.2 GB</strong> in FP32; for the last token, 513 KB. Hugging Face exposes this as <code>logits_to_keep</code>.</li>
-  </ul>
+  <p>After prefill, only the last position's logits (the raw scores over the vocabulary) are needed to pick the next token, so slice <em>before</em> the output layer. The logits for a whole 8,192-token prompt take <code>8192 × 128256 × 4</code> bytes = <strong>4.2 GB</strong> in FP32, while those for the last token take only 513 KB. Hugging Face exposes this as <code>logits_to_keep</code>.</p>
 
   <h3>Gather: the embedding lookup</h3>
   <pre class="code"><code>E = np.arange(40).reshape(10, 4).astype(np.float32)   <span class="c"># toy table: vocab 10, d 4</span>
@@ -203,10 +184,7 @@ E[ids][0]                                            <span class="c"># request 0
 <span class="o"># [[12. 13. 14. 15.]
 #  [ 4.  5.  6.  7.]
 #  [12. 13. 14. 15.]]</span></code></pre>
-  <ul>
-    <li>Indexing with an integer array picks whole rows: <code>(V, d)[(B, T)] → (B, T, d)</code>. This is the embedding layer: no matmul, no FLOPs, just reads.</li>
-    <li>Indexing with a list (unlike a slice) always <strong>copies</strong>.</li>
-  </ul>
+  <p>Indexing with an integer array picks whole rows, so <code>(V, d)[(B, T)] → (B, T, d)</code>. This is the embedding layer: it does no matmul and no FLOPs, just reads. Note that indexing with a list, unlike a slice, always <strong>copies</strong>.</p>
 
   <h3>Masks: np.triu and np.where</h3>
   <pre class="code"><code>np.triu(np.full((4, 4), -np.inf), k=1)    <span class="c"># additive causal mask</span>
@@ -226,21 +204,16 @@ e / e.sum(-1, keepdims=True)                         <span class="c"># softmax o
 <span class="o"># [[1.   0.   0.  ]
 #  [0.43 0.57 0.  ]
 #  [0.47 0.17 0.35]]</span></code></pre>
-  <ul>
-    <li>Token i may only look at tokens 0…i. <code>k=1</code> starts one above the diagonal, so each token still sees itself.</li>
-    <li>−∞ becomes exactly 0 after softmax (<code>exp(−∞) = 0</code>). A row that is <em>all</em> −∞ (for example a fully padded row) gives NaN (checked: <code>[nan nan]</code>). That's one reason Hugging Face fills masks with the dtype's most negative finite number (<code>torch.finfo(dtype).min</code>) instead of −∞.</li>
-    <li>Two styles: <strong>add</strong> a 0/−∞ mask (broadcasts over B and H), or <strong>select</strong> with <code>where</code>. Same result.</li>
-  </ul>
+  <p>Token i may only look at tokens 0…i. Setting <code>k=1</code> starts the mask one above the diagonal, so each token still sees itself.</p>
+  <p>A −∞ becomes exactly 0 after softmax, because <code>exp(−∞) = 0</code>. But a row that is <em>all</em> −∞ (for example a fully padded row) gives NaN (checked: <code>[nan nan]</code>). That is one reason Hugging Face fills masks with the dtype's most negative finite number (<code>torch.finfo(dtype).min</code>) instead of −∞.</p>
+  <p>There are two styles: you can <strong>add</strong> a 0/−∞ mask, which broadcasts over B and H, or <strong>select</strong> with <code>where</code>. Both give the same result.</p>
 
   <h3>Reading einsum</h3>
   <div class="formula"><span>np.einsum("bhqd,bhkd->bhqk", Q, K)</span><span class="say">letters that appear after -&gt; are kept; letters that vanish from the output (here d) are multiplied and summed over</span></div>
-  <ul>
-    <li>This is <code>Q @ Kᵀ</code> per head. Verified: same result as <code>Q @ np.swapaxes(K, -1, -2)</code> (<code>np.allclose</code> → <code>True</code>), shape <code>(2, 4, 5, 5)</code> in the test.</li>
-    <li>Read it as: "for each b, h, q, k: sum over d of Q[b,h,q,d] · K[b,h,k,d]". The string <em>is</em> the shape documentation.</li>
-  </ul>
+  <p>This is <code>Q @ Kᵀ</code> per head. It was verified to give the same result as <code>Q @ np.swapaxes(K, -1, -2)</code> (<code>np.allclose</code> → <code>True</code>), with shape <code>(2, 4, 5, 5)</code> in the test. Read it as "for each b, h, q, k: sum over d of Q[b,h,q,d] · K[b,h,k,d]". The string itself <em>is</em> the shape documentation.</p>
 
   <h2><span class="no">07</span>Views, copies and the KV cache</h2>
-  <p>A <strong>view</strong> is new shape and strides over the same memory: free. A <strong>copy</strong> allocates and moves bytes, and on a GPU moving bytes is the expensive part (Topic 1).</p>
+  <p>A <strong>view</strong> is a new shape and new strides over the same memory, so it is free. A <strong>copy</strong> allocates memory and moves bytes, and on a GPU moving bytes is the expensive part (Topic 1).</p>
   <table class="tbl">
     <tr><th>Operation</th><th>View or copy?</th><th>Checked with <code>np.shares_memory</code></th></tr>
     <tr><td><code>reshape</code> of a contiguous tensor</td><td>View</td><td class="mono">True</td></tr>
@@ -250,34 +223,30 @@ e / e.sum(-1, keepdims=True)                         <span class="c"># softmax o
     <tr><td>List/array index: <code>X[:, [6], :]</code></td><td><strong>Copy</strong></td><td class="mono">False</td></tr>
     <tr><td><code>np.concatenate</code> / <code>torch.cat</code></td><td><strong>Copy of every input</strong></td><td class="mono">False</td></tr>
   </table>
-  <ul>
-    <li><strong>Contiguous</strong> = the strides match a fresh row-major layout. After the head-split transpose, the <code>(2, 32, 7, 128)</code> FP16 tensor has strides <code>(57344, 256, 8192, 2)</code> bytes: not contiguous.</li>
-    <li>Merging attention's output (a fresh, contiguous <code>(B, H, T, hd)</code> tensor) back to <code>(B, T, d)</code> can't be a view, so someone must copy. PyTorch makes you say it: <code>view()</code> refuses and its docs point to <code>contiguous()</code> or <code>reshape()</code> (which copies when it must). That's the <code>.contiguous()</code> in the Hugging Face line above.</li>
-    <li>Kernels usually want contiguous inputs. In your engine, know where each copy happens; each is a full read and write of the tensor.</li>
-  </ul>
+  <p>A tensor is <strong>contiguous</strong> when its strides match a fresh row-major layout. After the head-split transpose, the <code>(2, 32, 7, 128)</code> FP16 tensor has strides <code>(57344, 256, 8192, 2)</code> bytes, so it is not contiguous.</p>
+  <p>Merging attention's output (a fresh, contiguous <code>(B, H, T, hd)</code> tensor) back to <code>(B, T, d)</code> can't be a view, so something has to copy. PyTorch makes you say so: <code>view()</code> refuses, and its docs point to <code>contiguous()</code> or <code>reshape()</code> (which copies when it must). That is the <code>.contiguous()</code> in the Hugging Face line above.</p>
+  <p>Kernels usually want contiguous inputs. In your engine, know where each copy happens, because each one is a full read and write of the tensor.</p>
   <figure class="fig">
     {{FIG_KVCACHE}}
-    <figcaption><b>Concatenation turns a growing cache into quadratic traffic.</b> Hugging Face's default <code>DynamicLayer</code> grows with <code>torch.cat</code> along the token axis; its <code>StaticLayer</code> preallocates and writes in place with <code>index_copy_</code>. Production engines preallocate GPU memory up front and hand it out in blocks.</figcaption>
+    <figcaption><b>Concatenation turns a growing cache into quadratic traffic.</b> Hugging Face's default <code>DynamicLayer</code> grows the cache with <code>torch.cat</code> along the token axis, while its <code>StaticLayer</code> preallocates and writes in place with <code>index_copy_</code>. Production engines preallocate GPU memory up front and hand it out in blocks.</figcaption>
   </figure>
-  <ul>
-    <li>The 1.1 TB figure: 128 KiB per token (below) × (1 + 2 + … + 4,096) token copies. Each copy reads and writes every byte, so even at the H100's full 3.35 TB/s that's about two-thirds of a second spent only on copying, for one sequence.</li>
-  </ul>
+  <p>The 1.1 TB figure comes from 128 KiB per token (worked out below) × (1 + 2 + … + 4,096) token copies. Each copy reads and writes every byte, so even at the H100's full 3.35 TB/s that is about two-thirds of a second spent only on copying, for one sequence.</p>
 
   <h2><span class="no">08</span>dtype and memory</h2>
   <div class="formula"><span>bytes = numel × itemsize</span><span class="say">numel = product of the shape; itemsize: FP32 4, BF16/FP16 2, INT8 1, int64 8</span></div>
-  <p>Each tensor carries its own dtype. Worked example: one layer's K cache for Llama 3 8B at 8,192 tokens.</p>
+  <p>Each tensor carries its own dtype (data type). As a worked example, take one layer's K cache for Llama 3 8B at 8,192 tokens.</p>
   <pre class="code"><code><span class="c"># (B, KV heads, T, hd). NumPy has no bfloat16; float16 has the same 2-byte itemsize</span>
 k = np.zeros((1, 8, 8192, 128), dtype=np.float16)
 k.size, k.itemsize, k.nbytes      <span class="o"># (8388608, 2, 16777216)   = 16 MiB</span></code></pre>
   <div class="stats">
-    <div class="stat sky"><div class="v">4 KiB</div><div class="k">K + V for one token in one layer: 2 × 8 heads × 128 × 2 bytes</div></div>
-    <div class="stat mint"><div class="v">128 KiB</div><div class="k">per token across all 32 layers</div></div>
-    <div class="stat peach"><div class="v">1 GiB</div><div class="k">for one 8,192-token request; 32 such requests need 32 GiB</div></div>
-    <div class="stat butter"><div class="v">4.2 GB</div><div class="k">FP32 logits for every position of an 8k prompt. Slice first.</div></div>
+    <div class="stat sky"><div class="v">4 KiB</div><div class="k">hold K + V for one token in one layer: 2 × 8 heads × 128 × 2 bytes.</div></div>
+    <div class="stat mint"><div class="v">128 KiB</div><div class="k">are needed per token across all 32 layers.</div></div>
+    <div class="stat peach"><div class="v">1 GiB</div><div class="k">is needed for one 8,192-token request, and 32 such requests need 32 GiB.</div></div>
+    <div class="stat butter"><div class="v">4.2 GB</div><div class="k">is what FP32 logits take for every position of an 8k prompt, so slice first.</div></div>
   </div>
   <ul>
-    <li><strong>Watch silent upcasts.</strong> In NumPy 2, <code>float16 array + float64 array</code> gives float64 (4× the bytes). Token ids default to <code>int64</code> (8 bytes each).</li>
-    <li>Fewer bytes per number is the main lever on decode speed and KV-cache capacity. Quantization comes later.</li>
+    <li><strong>Watch for silent upcasts.</strong> In NumPy 2, <code>float16 array + float64 array</code> gives float64, which takes 4× the bytes. Token ids also default to <code>int64</code>, at 8 bytes each.</li>
+    <li>Using fewer bytes per number is the main lever on decode speed and KV-cache capacity. Quantization comes later.</li>
   </ul>
 
   <h2><span class="no">09</span>Cheat sheet</h2>
@@ -298,17 +267,17 @@ k.size, k.itemsize, k.nbytes      <span class="o"># (8388608, 2, 16777216)   = 1
     <tr class="hl"><td>Greedy pick <code>argmax(-1)</code></td><td class="mono">(B, V) → (B,)</td><td>Next token ids</td></tr>
     <tr><td>KV cache write, in place: <code>cache[:, :, t:t+1] = k_new</code></td><td class="mono">(B, H_kv, 1, hd) → slot t of (B, H_kv, T_max, hd)</td><td>Every decode step</td></tr>
   </table>
-  <p>With a KV cache, decode uses T = 1 for the query and the cached length for keys: scores are <code>(B, H, 1, T_cache)</code>.</p>
+  <p>With a KV cache, decode uses T = 1 for the query and the cached length for the keys, so the scores are <code>(B, H, 1, T_cache)</code>.</p>
 
   <h2><span class="no">10</span>Engineer's checklist</h2>
   <div class="pair">
     <div class="blk mint">
       <span class="tag">Do this</span>
       <ul>
-        <li>Comment every tensor's shape with named axes: <code># (B, H, T, hd)</code>.</li>
-        <li>Use <code>axis=-1</code> for features, and <code>keepdims=True</code> whenever the result divides or multiplies back.</li>
-        <li>Assert shapes at module boundaries. Test with distinct sizes (B=2, T=5, d=12, H=4, so hd=3), never all-equal ones that hide swapped axes.</li>
-        <li>Split heads with reshape then transpose; merge with transpose then reshape.</li>
+        <li>Comment every tensor's shape with named axes, like <code># (B, H, T, hd)</code>.</li>
+        <li>Use <code>axis=-1</code> for features, and <code>keepdims=True</code> whenever the result will divide or multiply back into the original.</li>
+        <li>Assert shapes at module boundaries. Test with distinct sizes (B=2, T=5, d=12, H=4, so hd=3), never all-equal sizes, which hide swapped axes.</li>
+        <li>Split heads with reshape then transpose, and merge them with transpose then reshape.</li>
         <li>Preallocate the KV cache and write in place. Never grow it with concatenation.</li>
         <li>Compute <code>numel × itemsize</code> for every big tensor before you allocate it.</li>
       </ul>
@@ -316,23 +285,23 @@ k.size, k.itemsize, k.nbytes      <span class="o"># (8388608, 2, 16777216)   = 1
     <div class="blk peach">
       <span class="tag">Common mistakes</span>
       <ul>
-        <li><code>(n,)</code> meets <code>(n, 1)</code> and makes an n × n grid.</li>
-        <li>Dropping <code>keepdims</code> on a square matrix: no error, wrong numbers.</li>
-        <li>One-step <code>reshape(B, H, T, hd)</code>: right shape, scrambled heads.</li>
-        <li><code>.T</code> on a 4-D tensor reverses every axis.</li>
-        <li>Bare <code>squeeze()</code> dropping the batch axis when B = 1.</li>
-        <li>Any reduction over axis 0 inside the model.</li>
-        <li>Computing logits for every prompt position when you need one.</li>
+        <li>When <code>(n,)</code> meets <code>(n, 1)</code>, you get an n × n grid.</li>
+        <li>Dropping <code>keepdims</code> on a square matrix gives no error, just wrong numbers.</li>
+        <li>Splitting heads with a one-step <code>reshape(B, H, T, hd)</code> gives the right shape but scrambled heads.</li>
+        <li>Using <code>.T</code> on a 4-D tensor reverses every axis.</li>
+        <li>A bare <code>squeeze()</code> drops the batch axis when B = 1.</li>
+        <li>Any reduction over axis 0 inside the model is a bug.</li>
+        <li>Computing logits for every prompt position wastes work when you only need one.</li>
       </ul>
     </div>
   </div>
   <div class="blk sky">
     <span class="tag">Say it in an interview</span>
     <ul>
-      <li>"Broadcasting aligns shapes from the right; size-1 axes stretch with stride 0, so the input isn't copied, but the output is full size."</li>
+      <li>"Broadcasting aligns shapes from the right. Size-1 axes stretch with stride 0, so the input isn't copied, but the output is full size."</li>
       <li>"Every reduction runs over features or within a sequence, never over the batch, which is why batching different users is safe."</li>
-      <li>"Splitting heads is a reshape to (B, T, H, hd) then a transpose; merging back needs a contiguous copy."</li>
-      <li>"Concatenating onto a KV cache is O(n) per step, O(n²) per sequence. Engines preallocate, or page the cache in blocks."</li>
+      <li>"Splitting heads is a reshape to (B, T, H, hd) followed by a transpose, and merging back needs a contiguous copy."</li>
+      <li>"Concatenating onto a KV cache costs O(n) per step, which adds up to O(n²) per sequence. Engines preallocate instead, or page the cache in blocks."</li>
     </ul>
   </div>
 

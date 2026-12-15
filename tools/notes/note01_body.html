@@ -6,7 +6,7 @@
 <title>Vectors, matrices and matrix multiplication · Inference Engineering</title>
 <script src="../assets/theme.js?v=10"></script>
 <link rel="stylesheet" href="../assets/site.css?v=4">
-<link rel="stylesheet" href="../assets/note.css?v=1">
+<link rel="stylesheet" href="../assets/note.css?v=2">
 </head>
 <body>
 <div class="page note">
@@ -23,10 +23,10 @@
   <div class="blk sky">
     <span class="tag">In short</span>
     <ul>
-      <li>A token is a <strong>vector</strong>. A batch of tokens is a <strong>matrix</strong>. A layer's weights are a <strong>matrix</strong>.</li>
-      <li><code>(m × k) @ (k × n) → (m × n)</code>. Inner sizes must match, then disappear.</li>
-      <li>Work: <strong>2·m·k·n FLOPs</strong>. One token through a model ≈ <strong>2 × parameters</strong> FLOPs.</li>
-      <li>With one token at a time (decode), the GPU spends its time <em>reading weights</em>, not computing. Batching fixes that.</li>
+      <li>A token is stored as a <strong>vector</strong>, a batch of tokens is a <strong>matrix</strong>, and a layer's weights are also a <strong>matrix</strong>.</li>
+      <li>Multiplying <code>(m × k) @ (k × n)</code> gives <code>(m × n)</code>. The inner sizes must match, and they disappear from the result.</li>
+      <li>The work is <strong>2·m·k·n FLOPs</strong> (floating-point operations, here multiplies and adds), which means one token through a model costs about <strong>2 × parameters</strong> FLOPs.</li>
+      <li>When you generate one token at a time (decode), the GPU spends its time <em>reading weights</em>, not computing. Batching fixes that.</li>
     </ul>
   </div>
 
@@ -34,143 +34,132 @@
   <figure class="fig">
     {{FIG_OBJECTS}}
   </figure>
-  <ul>
-    <li><strong>Shape</strong> = size along each direction, rows first. <code>(T, d)</code> means T rows, d columns.</li>
-    <li>In an LLM the activations are almost always <code>(batch, tokens, d)</code>. A matrix is just one slice of that.</li>
-    <li>"1-D", "2-D", "3-D" count the directions, not the numbers. A <code>(4096,)</code> vector is 1-D.</li>
-  </ul>
+  <p>An object's <strong>shape</strong> is its size along each direction, with rows listed first, so <code>(T, d)</code> means T rows and d columns. In an LLM the activations are almost always <code>(batch, tokens, d)</code>, and a matrix is just one slice of that. Labels like "1-D", "2-D" and "3-D" count the directions, not the numbers, which is why a <code>(4096,)</code> vector is 1-D.</p>
 
   <h2><span class="no">02</span>The dot product</h2>
   <div class="formula"><span>a · b = a₁b₁ + a₂b₂ + … + aₙbₙ</span><span class="say">two vectors in, one number out</span></div>
   <ul>
-    <li><strong>Meaning:</strong> how much two vectors point the same way. Big = similar, ≈ 0 = unrelated, negative = opposite.</li>
-    <li><strong>Where it lives:</strong> every neuron's output is a dot product of the input and its weights. Every attention score is a dot product of a query and a key.</li>
-    <li><strong>Cost:</strong> n multiplies + n adds ≈ <strong>2n FLOPs</strong>. Remember the 2; it's where "2·m·k·n" comes from.</li>
+    <li><strong>Meaning:</strong> the dot product measures how much two vectors point the same way. A big value means they are similar, a value near 0 means they are unrelated, and a negative value means they point in opposite directions.</li>
+    <li><strong>Where it lives:</strong> every neuron's output is a dot product of the input and its weights, and every attention score is a dot product of a query and a key.</li>
+    <li><strong>Cost:</strong> it takes n multiplies and n adds, so about <strong>2n FLOPs</strong>. Remember that 2, because it is where the leading factor in "2·m·k·n" comes from.</li>
   </ul>
 
   <h2><span class="no">03</span>Matrix multiplication</h2>
-  <p>Each output cell is one dot product: <strong>row i of the left matrix · column j of the right matrix</strong>. That's the whole rule.</p>
+  <p>Each output cell is one dot product: <strong>row i of the left matrix · column j of the right matrix</strong>. That is the whole rule.</p>
   <figure class="fig">
     <p class="fig-hint">Click any cell of Y to see which row and column made it.</p>
     {{FIG_MATMUL}}
     <div class="readout" id="mm-readout"></div>
-    <figcaption><b>Lay it out like this and the shapes explain themselves:</b> W sits above Y so its columns line up with Y's columns, and X sits beside Y so its rows line up with Y's rows. This is a tiny two-token layer: 2 tokens in, 3 features → 2 features out.</figcaption>
+    <figcaption><b>Lay it out like this and the shapes explain themselves:</b> W sits above Y so its columns line up with Y's columns, and X sits beside Y so its rows line up with Y's rows. This is a tiny two-token layer: it takes 2 tokens with 3 features each and turns each token into 2 features.</figcaption>
   </figure>
   <div class="pair">
     <div class="blk butter">
       <span class="tag">Always remember</span>
-      <p><code>(m × k) @ (k × n) → (m × n)</code>. Before you run anything, write the shapes down and check the inner sizes. Most bugs in model code are shape bugs.</p>
+      <p><code>(m × k) @ (k × n) → (m × n)</code>. Before you run anything, write the shapes down and check that the inner sizes match, because most bugs in model code are shape bugs.</p>
     </div>
     <div class="blk peach">
       <span class="tag">Common mistake</span>
-      <p><code>A @ B ≠ B @ A</code>. Order matters, and usually only one order even has matching shapes. And in NumPy or PyTorch, <code>*</code> multiplies matching pairs. Only <code>@</code> is matrix multiplication.</p>
+      <p><code>A @ B ≠ B @ A</code>. Order matters, and usually only one of the two orders even has matching shapes. Also, in NumPy or PyTorch the <code>*</code> operator multiplies matching pairs of elements; only <code>@</code> is matrix multiplication.</p>
     </div>
   </div>
 
   <h2><span class="no">04</span>An LLM is a stack of matmuls</h2>
-  <p>Here's every weight matrix in one layer of <strong>Llama 3 8B</strong>, straight from its config (d = 4,096, 32 layers, 8 key/value heads, FFN size 14,336, vocabulary 128,256).</p>
+  <p>Here is every weight matrix in one layer of <strong>Llama 3 8B</strong>, taken straight from its config (d = 4,096, 32 layers, 8 key/value heads, feed-forward network or FFN size 14,336, vocabulary 128,256).</p>
   <table class="tbl">
     <tr><th>Matmul</th><th>Weight shape</th><th class="num">Parameters</th><th>What it does</th></tr>
-    <tr><td>Query projection</td><td class="mono">(4096, 4096)</td><td class="num">16.8 M</td><td>Token → what it's looking for</td></tr>
-    <tr><td>Key projection</td><td class="mono">(4096, 1024)</td><td class="num">4.2 M</td><td>Token → what it offers (smaller: shared heads)</td></tr>
-    <tr><td>Value projection</td><td class="mono">(4096, 1024)</td><td class="num">4.2 M</td><td>Token → what it hands over</td></tr>
-    <tr><td>Output projection</td><td class="mono">(4096, 4096)</td><td class="num">16.8 M</td><td>Merge attention heads back</td></tr>
-    <tr><td>FFN gate and up</td><td class="mono">2 × (4096, 14336)</td><td class="num">117.4 M</td><td>Expand each token</td></tr>
-    <tr><td>FFN down</td><td class="mono">(14336, 4096)</td><td class="num">58.7 M</td><td>Shrink it back</td></tr>
+    <tr><td>Query projection</td><td class="mono">(4096, 4096)</td><td class="num">16.8 M</td><td>Turns a token into what it is looking for</td></tr>
+    <tr><td>Key projection</td><td class="mono">(4096, 1024)</td><td class="num">4.2 M</td><td>Turns a token into what it offers (smaller, because heads are shared)</td></tr>
+    <tr><td>Value projection</td><td class="mono">(4096, 1024)</td><td class="num">4.2 M</td><td>Turns a token into what it hands over</td></tr>
+    <tr><td>Output projection</td><td class="mono">(4096, 4096)</td><td class="num">16.8 M</td><td>Merges the attention heads back together</td></tr>
+    <tr><td>FFN gate and up</td><td class="mono">2 × (4096, 14336)</td><td class="num">117.4 M</td><td>Expands each token</td></tr>
+    <tr><td>FFN down</td><td class="mono">(14336, 4096)</td><td class="num">58.7 M</td><td>Shrinks it back</td></tr>
     <tr class="total"><td>One layer</td><td></td><td class="num">218.1 M</td><td>× 32 layers = 6.98 B</td></tr>
   </table>
-  <p>Add the embedding table and the output layer (each 128,256 × 4,096 = 525 M) and you get <strong>8.03 B</strong>. The "8B" is just these matrices added up. About <strong>80% of each layer is the FFN</strong>, not attention.</p>
+  <p>Add the embedding table and the output layer (each 128,256 × 4,096 = 525 M) and you get <strong>8.03 B</strong>. The "8B" in the name is just these matrices added up. About <strong>80% of each layer is the FFN</strong>, not attention.</p>
   <div class="blk mint">
     <span class="tag">Engineer's view</span>
-    <p>When a new model comes out, open its <code>config.json</code> and rebuild this table. In five minutes you know its size, its memory and its cost per token, before downloading a single weight.</p>
+    <p>When a new model comes out, open its <code>config.json</code> and rebuild this table. In five minutes you will know its size, its memory and its cost per token, before you download a single weight.</p>
   </div>
 
   <h2><span class="no">05</span>Counting work and bytes</h2>
   <div class="formula"><span>FLOPs = 2 · m · k · n</span><span class="say">m·n output cells, each a dot product of length k</span></div>
   <div class="formula"><span>bytes ≈ (m·k + k·n + m·n) × bytes per number</span><span class="say">read both inputs, write the output (2 bytes each in BF16)</span></div>
-  <p>For one token (m = 1), each weight is used for exactly one multiply and one add. So:</p>
+  <p>For one token (m = 1), each weight is used for exactly one multiply and one add, which leads to these numbers:</p>
   <div class="stats">
-    <div class="stat sky"><div class="v">2 × P</div><div class="k">FLOPs per token, for a model with P parameters in its matmuls</div></div>
-    <div class="stat mint"><div class="v">≈ 15 GFLOPs</div><div class="k">per token for Llama 3 8B (7.5 B matmul parameters; the embedding lookup is free)</div></div>
-    <div class="stat peach"><div class="v">≈ 16 GB</div><div class="k">of weights read per decode step, in BF16, whatever the batch size</div></div>
-    <div class="stat butter"><div class="v">34 MB</div><div class="k">one 4,096 × 4,096 matrix in BF16</div></div>
+    <div class="stat sky"><div class="v">2 × P</div><div class="k">FLOPs are needed per token by a model with P parameters in its matmuls.</div></div>
+    <div class="stat mint"><div class="v">≈ 15 GFLOPs</div><div class="k">are needed per token by Llama 3 8B, which has 7.5 B matmul parameters (the embedding lookup is free).</div></div>
+    <div class="stat peach"><div class="v">≈ 16 GB</div><div class="k">of weights are read on every decode step in BF16, whatever the batch size.</div></div>
+    <div class="stat butter"><div class="v">34 MB</div><div class="k">is the size of one 4,096 × 4,096 matrix in BF16.</div></div>
   </div>
 
   <h2><span class="no">06</span>The number that decides speed: FLOPs per byte</h2>
-  <p>Divide the work by the bytes moved and you get the <strong>arithmetic intensity</strong>. A GPU has a balance point: below it, the math units sit idle waiting for memory. For a weight matrix of size k × n, intensity is roughly <strong>m</strong>, the number of tokens you multiply at once.</p>
+  <p>If you divide the work by the bytes moved, you get the <strong>arithmetic intensity</strong>: how many FLOPs are done for each byte. A GPU has a balance point, and below it the math units sit idle waiting for memory. For a weight matrix of size k × n, the intensity is roughly <strong>m</strong>, the number of tokens you multiply at once.</p>
   <figure class="fig">
     {{FIG_INTENSITY}}
-    <figcaption><b>The single most important chart in LLM serving.</b> One user decoding does about 1 FLOP per byte, so an H100 runs at well under 1% of its math capacity. You need a few hundred tokens in the same multiplication before compute becomes the limit. Prefill gets there on its own. Decode only gets there by batching users together.</figcaption>
+    <figcaption><b>The single most important chart in LLM serving.</b> One user decoding does about 1 FLOP per byte, so an H100 runs at well under 1% of its math capacity. You need a few hundred tokens in the same multiplication before compute becomes the limit. Prefill (processing the prompt) gets there on its own, but decode only gets there when you batch users together.</figcaption>
   </figure>
   <div class="blk mint">
     <span class="tag">Engineer's view</span>
-    <ul>
-      <li><strong>Decode is memory-bound:</strong> speed ≈ memory bandwidth ÷ bytes of weights. An 8B model in BF16 on an H100: 3.35 TB/s ÷ 16 GB ≈ <strong>200 steps per second, at best</strong>.</li>
-      <li><strong>Prefill is compute-bound:</strong> a long prompt has plenty of tokens per multiplication.</li>
-      <li>That's why the two phases are scheduled, measured and even served differently. You'll see this split everywhere.</li>
-    </ul>
+    <p><strong>Decode is memory-bound:</strong> its speed is roughly memory bandwidth ÷ bytes of weights. For an 8B model in BF16 on an H100, that is 3.35 TB/s ÷ 16 GB ≈ <strong>200 steps per second, at best</strong>. <strong>Prefill is compute-bound</strong>, because a long prompt gives plenty of tokens per multiplication. That is why the two phases are scheduled, measured and even served differently, and you will see this split everywhere.</p>
   </div>
 
   <h2><span class="no">07</span>Batching is just a taller matrix</h2>
   <figure class="fig">
     {{FIG_BATCH}}
-    <figcaption><b>Same weights, more rows.</b> Stacking 64 users' tokens turns 64 matrix-vector products into one matrix-matrix product. The weights are read once for all of them. This is why serving engines fight so hard to keep batches full.</figcaption>
+    <figcaption><b>Same weights, more rows.</b> Stacking 64 users' tokens turns 64 matrix-vector products into one matrix-matrix product, so the weights are read once for all of them. This is why serving engines fight so hard to keep batches full.</figcaption>
   </figure>
   <div class="blk butter">
     <span class="tag">Always remember</span>
-    <p>Rows don't interact in a matmul. Row i of the output depends only on row i of the input. That's what makes it safe to put strangers' requests in the same batch: each gets the answer it would get alone (in exact math; real GPU kernels can differ in the last bits as batch size changes, a topic of its own later).</p>
+    <p>Rows don't interact in a matmul: row i of the output depends only on row i of the input. That is what makes it safe to put strangers' requests in the same batch, because each one gets the answer it would get alone (in exact math; real GPU kernels can differ in the last bits as the batch size changes, which is a topic of its own for later).</p>
   </div>
 
   <h2><span class="no">08</span>Memory layout and transpose</h2>
   <figure class="fig">
     {{FIG_LAYOUT}}
-    <figcaption><b>A matrix is a picture; memory is a line.</b> Transposing swaps the strides, so it's free as a "view". But a kernel reading down columns jumps around memory, so engines often store weights in whichever layout the kernel prefers.</figcaption>
+    <figcaption><b>A matrix is a picture; memory is a line.</b> Transposing only swaps the strides (how far you step in memory to move one place along each direction), so it is free as a "view". But a kernel that reads down columns jumps around memory, so engines often store weights in whichever layout the kernel prefers.</figcaption>
   </figure>
-  <ul>
-    <li><strong>Transpose</strong> (written Aᵀ) turns rows into columns: <code>(m, k) → (k, m)</code>. You'll need it for attention scores: Q and K are both <code>(T, d)</code>, so you compute <code>Q @ Kᵀ</code> → <code>(T, T)</code>, a score for every pair of tokens.</li>
-    <li><strong>Doubling the prompt quadruples that matrix.</strong> That one fact drives most long-context engineering.</li>
-  </ul>
+  <p><strong>Transpose</strong> (written Aᵀ) turns rows into columns, so <code>(m, k)</code> becomes <code>(k, m)</code>. You will need it for attention scores: Q and K are both <code>(T, d)</code>, so you compute <code>Q @ Kᵀ</code>, which gives a <code>(T, T)</code> matrix with a score for every pair of tokens. As a result, <strong>doubling the prompt quadruples that matrix</strong>, and that one fact drives most long-context engineering.</p>
   <div class="blk peach">
     <span class="tag">Common mistake: weight layout differs between models</span>
-    <p>PyTorch's <code>nn.Linear</code> stores weights as <code>(out, in)</code> and computes <code>x @ W.T</code>. GPT-2's checkpoint stores them as <code>(in, out)</code>: its fused attention weight is <code>(768, 2304)</code>. When you load weights into your own engine, check each shape against the config. A silently transposed square matrix gives garbage with no error.</p>
+    <p>PyTorch's <code>nn.Linear</code> stores weights as <code>(out, in)</code> and computes <code>x @ W.T</code>. GPT-2's checkpoint stores them the other way, as <code>(in, out)</code>; its fused attention weight, for example, is <code>(768, 2304)</code>. When you load weights into your own engine, check each shape against the config, because a silently transposed square matrix gives garbage with no error.</p>
   </div>
 
   <h2><span class="no">09</span>Order of operations can change the cost 2,000×</h2>
-  <p>Matmul isn't commutative, but it <em>is</em> associative: <code>(A @ B) @ C = A @ (B @ C)</code>. Same answer, very different bill. A real case is <strong>LoRA</strong>, where a small adapter <code>A (4096 × 16)</code>, <code>B (16 × 4096)</code> is added to a layer:</p>
+  <p>Matmul isn't commutative, but it <em>is</em> associative: <code>(A @ B) @ C = A @ (B @ C)</code>. Both orders give the same answer, but the bill is very different. A real case is <strong>LoRA</strong>, where a small adapter made of <code>A (4096 × 16)</code> and <code>B (16 × 4096)</code> is added to a layer:</p>
   <table class="tbl">
     <tr><th>Order</th><th>What gets computed</th><th class="num">FLOPs per token</th></tr>
     <tr><td class="mono">x @ (A @ B)</td><td>First build a full 4096 × 4096 matrix, then use it</td><td class="num">570 M</td></tr>
-    <tr class="hl"><td class="mono">(x @ A) @ B</td><td>Shrink to 16 numbers, then expand</td><td class="num">0.26 M</td></tr>
+    <tr class="hl"><td class="mono">(x @ A) @ B</td><td>First shrink to 16 numbers, then expand back</td><td class="num">0.26 M</td></tr>
   </table>
-  <p>Multi-LoRA serving engines rely on exactly this: thousands of adapters on one GPU, each costing almost nothing per token.</p>
+  <p>Multi-LoRA serving engines rely on exactly this, which lets them hold thousands of adapters on one GPU, each costing almost nothing per token.</p>
 
   <h2><span class="no">10</span>Engineer's checklist</h2>
   <div class="pair">
     <div class="blk mint">
       <span class="tag">Do this</span>
       <ul>
-        <li>Write shapes next to every line: <code># (B, T, 4096) @ (4096, 1024) → (B, T, 1024)</code>.</li>
-        <li>Estimate before you measure: FLOPs = 2mkn, bytes = weights + activations.</li>
-        <li>Keep dimensions multiples of 8 at least. NVIDIA's guide: BF16 tensor cores are most efficient at multiples of 8 elements (64 on A100). nanoGPT pads GPT-2's vocabulary from 50,257 to 50,304 for exactly this reason.</li>
-        <li>Accumulate in FP32 even when inputs are BF16. GPU matmul libraries do this by default; don't turn it off.</li>
+        <li>Write the shapes next to every line, like this: <code># (B, T, 4096) @ (4096, 1024) → (B, T, 1024)</code>.</li>
+        <li>Estimate before you measure, using FLOPs = 2mkn and bytes = weights + activations.</li>
+        <li>Keep dimensions at least multiples of 8. NVIDIA's guide says BF16 tensor cores are most efficient at multiples of 8 elements (64 on A100), and nanoGPT pads GPT-2's vocabulary from 50,257 to 50,304 for exactly this reason.</li>
+        <li>Accumulate in FP32 even when the inputs are BF16. GPU matmul libraries do this by default, so don't turn it off.</li>
       </ul>
     </div>
     <div class="blk peach">
       <span class="tag">Common mistakes</span>
       <ul>
-        <li>Mixing up <code>*</code> and <code>@</code>.</li>
-        <li>Assuming every checkpoint stores <code>(in, out)</code>. Check against the config.</li>
-        <li>Counting embedding parameters in FLOPs. A lookup isn't a matmul.</li>
-        <li>Optimizing decode with more compute. It's limited by bytes, so reduce bytes (smaller numbers) or share them (bigger batches).</li>
+        <li>Mixing up <code>*</code> (multiplying matching pairs) and <code>@</code> (matrix multiplication).</li>
+        <li>Assuming every checkpoint stores weights as <code>(in, out)</code>. Check each shape against the config instead.</li>
+        <li>Counting embedding parameters in FLOPs. An embedding is a lookup, and a lookup isn't a matmul.</li>
+        <li>Trying to speed up decode with more compute. Decode is limited by bytes, so either reduce the bytes (use smaller numbers) or share them (use bigger batches).</li>
       </ul>
     </div>
   </div>
   <div class="blk sky">
     <span class="tag">Say it in an interview</span>
     <ul>
-      <li>"A forward pass is about 2 FLOPs per parameter per token."</li>
-      <li>"Decode with batch 1 has an arithmetic intensity near 1, so it's memory-bandwidth bound. Batching raises intensity roughly linearly until you hit the GPU's ridge point."</li>
-      <li>"Throughput upper bound for decode ≈ HBM bandwidth ÷ weight bytes, times the batch size, until compute or KV-cache memory runs out."</li>
+      <li>"A forward pass costs about 2 FLOPs per parameter per token."</li>
+      <li>"Decode at batch size 1 has an arithmetic intensity near 1, so it's memory-bandwidth bound. Batching raises the intensity roughly linearly until you hit the GPU's ridge point."</li>
+      <li>"The upper bound on decode throughput is roughly HBM bandwidth divided by the weight bytes, times the batch size, until you run out of compute or KV-cache memory."</li>
     </ul>
   </div>
 

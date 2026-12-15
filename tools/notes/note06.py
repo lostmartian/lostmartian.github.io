@@ -303,5 +303,8 @@ PAGE = open("tools/notes/note06_body.html").read()
 PAGE = (PAGE.replace("{{FIG_PIPELINE}}", fig_pipeline()).replace("{{FIG_TRAIN}}", fig_train())
         .replace("{{FIG_BPE}}", fig_bpe()).replace("{{FIG_UTF8}}", fig_utf8())
         .replace("{{FIG_LANG}}", fig_lang()).replace("{{BPE_JS}}", BPE_JS))
+import sys; sys.path.insert(0, "tools/notes")
+from highlight import highlight
+PAGE = highlight(PAGE)
 open("inference/06-tokenization.html", "w").write(PAGE)
 print("built inference/06-tokenization.html")

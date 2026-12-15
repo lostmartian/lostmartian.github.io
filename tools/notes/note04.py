@@ -322,6 +322,9 @@ if __name__ == "__main__":
             .replace("{{FIG_STABLE}}", s_svg).replace("{{FIG_ONLINE}}", o_svg).replace("{{FIG_ATTN}}", a_svg)
             .replace("{{TEMP_JS}}", TEMP_JS))
     assert "{{" not in PAGE, "unfilled placeholder"
+    import sys; sys.path.insert(0, "tools/notes")
+    from highlight import highlight
+    PAGE = highlight(PAGE)
     open("inference/04-softmax-probabilities.html", "w").write(PAGE)
     print("stable:", s_nums)
     print("online:", o_nums)

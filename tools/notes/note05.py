@@ -207,5 +207,8 @@ def fig_shape():
 PAGE = open("tools/notes/note05_body.html").read()
 PAGE = (PAGE.replace("{{FIG_LOOPS}}", fig_loops()).replace("{{FIG_COMPUTE}}", fig_compute())
         .replace("{{FIG_MEMORY}}", fig_memory()).replace("{{FIG_SHAPE}}", fig_shape()))
+import sys; sys.path.insert(0, "tools/notes")
+from highlight import highlight
+PAGE = highlight(PAGE)
 open("inference/05-training-vs-inference.html", "w").write(PAGE)
 print("built inference/05-training-vs-inference.html")

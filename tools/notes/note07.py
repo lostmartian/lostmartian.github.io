@@ -267,5 +267,8 @@ PAGE = open("tools/notes/note07_body.html").read()
 PAGE = (PAGE.replace("{{FIG_LOOKUP}}", fig_lookup()).replace("{{FIG_ONEHOT}}", fig_onehot())
         .replace("{{FIG_SHARES}}", fig_shares()).replace("{{FIG_ENDS}}", fig_ends())
         .replace("{{FIG_PADDING}}", fig_padding()))
+import sys; sys.path.insert(0, "tools/notes")
+from highlight import highlight
+PAGE = highlight(PAGE)
 open("inference/07-embeddings.html", "w").write(PAGE)
 print("built inference/07-embeddings.html")

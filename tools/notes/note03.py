@@ -266,5 +266,8 @@ def fig_swiglu():
 PAGE = open("tools/notes/note03_body.html").read()
 PAGE = (PAGE.replace("{{FIG_NETWORK}}", fig_network()).replace("{{FIG_LAYER}}", fig_layer())
         .replace("{{FIG_ACTS}}", fig_acts()).replace("{{FIG_SWIGLU}}", fig_swiglu()))
+import sys; sys.path.insert(0, "tools/notes")
+from highlight import highlight
+PAGE = highlight(PAGE)
 open("inference/03-neural-network-forward-pass.html", "w").write(PAGE)
 print("built inference/03-neural-network-forward-pass.html")

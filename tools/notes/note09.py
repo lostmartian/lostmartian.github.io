@@ -295,5 +295,8 @@ def fig_rerank():
 PAGE = open("tools/notes/note09_body.html").read()
 PAGE = (PAGE.replace("{{FIG_FAMILIES}}", fig_families()).replace("{{FIG_MASKS}}", fig_masks())
         .replace("{{FIG_TIMELINE}}", fig_timeline()).replace("{{FIG_RERANK}}", fig_rerank()))
+import sys; sys.path.insert(0, "tools/notes")
+from highlight import highlight
+PAGE = highlight(PAGE)
 open("inference/09-encoder-decoder.html", "w").write(PAGE)
 print("built inference/09-encoder-decoder.html")
