@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Self-attention (Q, K, V) · Inference Engineering</title>
+<script src="../assets/theme.js?v=10"></script>
+<link rel="stylesheet" href="../assets/site.css?v=4">
+<link rel="stylesheet" href="../assets/note.css?v=2">
+<style>
+  .note pre.code { font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; line-height: 1.55; background: var(--stone); border: 1px solid var(--stone-line); border-radius: 12px; padding: 14px 18px; margin: 16px 0; overflow-x: auto; }
+  .note pre.code .out { color: var(--mint-ink); }
+  .note pre.code .cm { color: var(--faint); }
+  .ctl { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 12px 0 0; font-size: 14px; color: var(--soft); }
+  .pill { font: 13px Inter, -apple-system, sans-serif; color: var(--sky-ink); background: var(--sky); border: 1px solid var(--sky-line); border-radius: 999px; padding: 5px 14px; cursor: pointer; }
+  .pill.on { color: var(--mint-ink); background: var(--mint); border-color: var(--mint-line); font-weight: 600; }
+  .pill:disabled { opacity: 0.45; cursor: default; }
+  .pill.mono { font-family: "JetBrains Mono", ui-monospace, monospace; }
+  .count { font-size: 13px; color: var(--faint); margin-left: 6px; }
+  .cap { font-size: 15px; line-height: 1.55; background: var(--stone); border: 1px solid var(--stone-line); border-radius: 10px; padding: 12px 16px; margin-top: 12px; min-height: 76px; }
+  .cap b { color: var(--mint-ink); font-weight: 600; }
+  .ctl input[type=range] { flex: 1; max-width: 520px; accent-color: var(--mint-strong); }
+  .ctl .tv { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 15px; color: var(--ink); min-width: 40px; }
+  #qx-svg { touch-action: none; user-select: none; -webkit-user-select: none; }
+  .wgrid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; margin: 18px 0; }
+  .wgrid .tbl { margin: 0; }
+  .wgrid .tbl th { white-space: nowrap; padding: 8px 8px; }
+  .wgrid .tbl td { padding: 8px 8px; }
+  .sym { display: grid; grid-template-columns: max-content 1fr; gap: 6px 18px; margin: 12px 0 18px; }
+  .sym code { justify-self: start; }
+  @media (max-width: 760px) { .wgrid { grid-template-columns: 1fr; } }
+  @media (prefers-reduced-motion: no-preference) {
+    #sa-svg rect, #qx-svg rect, #sc-svg rect { transition: fill 0.3s ease, fill-opacity 0.3s ease, stroke 0.3s ease; }
+  }
+</style>
+</head>
+<body>
+<div class="page note">
+  <div class="top">
+    <span class="crumbs"><a href="../index.html">Learning Log</a><span>/</span><a href="../inference.html">Inference Engineering</a></span>
+    <button class="theme" type="button" id="theme" aria-label="Switch between light and dark mode" title="Light / dark"></button>
+  </div>
+
+  <p class="kicker">Topic 10 · The Transformer</p>
+  <h1>Self-attention (Q, K, V)</h1>
+  <p class="lede">Self-attention is the one step in a transformer where tokens share information with each other. Every token asks a question, every token offers an answer, and each token ends up with a blend of the answers that fit its question best.</p>
+  <p class="meta"><span><b>25 min</b></span><span>Go deeper: <a href="https://arxiv.org/abs/1706.03762" target="_blank" rel="noopener">Vaswani et al. 2017, Attention Is All You Need (section 3.2.1)</a></span><span><a href="https://jalammar.github.io/illustrated-transformer/" target="_blank" rel="noopener">Jay Alammar, The Illustrated Transformer</a></span><span><a href="https://www.youtube.com/watch?v=eMlx5fFNoYc" target="_blank" rel="noopener">3Blue1Brown, Attention in transformers, step-by-step</a></span><span><a href="https://github.com/huggingface/transformers/blob/v4.57.1/src/transformers/models/gpt2/modeling_gpt2.py" target="_blank" rel="noopener">Hugging Face, modeling_gpt2.py</a></span></p>
+  <p class="meta"><span>Builds on: the dot product and matrix multiply (topic 1), shapes and transpose (2), softmax (4), embeddings (7), one output row per token (8), who sees whom (9).</span></p>
+
+  <div class="blk sky">
+    <span class="tag">In short</span>
+    <ul>
+      <li>After the embedding lookup, each token's vector knows only about that token. <strong>Attention lets each token pull in information from the other tokens.</strong></li>
+      <li>Each token makes three vectors from its own vector: a <strong>query</strong> (what am I looking for?), a <strong>key</strong> (what do I offer?) and a <strong>value</strong> (what do I hand over if chosen?). Each is one matrix multiply with learned weights.</li>
+      <li>A token compares its query with every key using a dot product. The scores are divided by √hd, turned into weights with softmax, and used to mix the values: <strong>softmax(Q Kᵀ / √hd) V</strong>.</li>
+      <li>The score table is <strong>T × T</strong>, so doubling the prompt length makes it 4 times bigger. For GPT-2 at 1,024 tokens that is 1,048,576 scores per head.</li>
+      <li>Attention by itself <strong>does not know word order</strong>. Shuffle the tokens and you get the same outputs, shuffled. Position information has to be added separately (topics 13 and 14).</li>
+    </ul>
+  </div>
+
+  <h2><span class="no">01</span>The problem: a token on its own knows too little</h2>
+  <p>Think about what the model has right after the embedding step (topic 7). Each token ID has been swapped for one row of a big table. In the middle of a sentence, the word “it” (with its leading space) is token 340 in GPT-2, so every such “it” in every sentence gets exactly the same 768 numbers: row 340.</p>
+  <p>That is a problem, because “it” means nothing by itself. In “the dog ran because it was scared”, “it” is the dog. In “the ball rolled because it was round”, “it” is the ball. To predict the next word well, the model needs the vector for “it” to carry some of the meaning of “dog” or “ball”, and that meaning lives in a <em>different</em> token's vector.</p>
+  <figure class="fig">
+    {{FIG_PROBLEM}}
+    <figcaption><b>Same start, different meaning.</b> Both “it” tokens begin as the same row of the embedding table. Attention lets each one borrow from the word it refers to, so afterwards the two vectors differ, as they should.</figcaption>
+  </figure>
+  <p>Most of a transformer works on each token separately. The feed-forward block (topic 16), the normalisation (topic 15) and the final projection to logits (topic 8) all process one row at a time and never look at the other rows. <strong>Attention is the only place where information moves from one token to another.</strong> Without it, the model would predict the next word from the last word alone.</p>
+
+  <h2><span class="no">02</span>First idea: let each token borrow from the others</h2>
+  <p>The simplest way to share information is to replace each token's vector with the <strong>average</strong> of all the vectors in the sentence. This does move information around, but it treats every word as equally important. “it” would get as much from “because” as from “dog”, and every token would end up with the same blurry average.</p>
+  <p>A better idea is a <strong>weighted average</strong>, where each token decides how much to take from each other token. “it” should take a lot from “dog” and very little from “because”. A weighted average is just “multiply each vector by a weight, then add them up”, with weights that are positive and add up to 1.</p>
+  <p>So the real question is: <strong>where do the weights come from?</strong> They must depend on the content, because “it” should pick “dog” in one sentence and “ball” in another. We need a way to measure how well two vectors match, and the tool for that is the dot product.</p>
+  <h3>The dot product measures how well two vectors match</h3>
+  <p>You met the dot product in topic 1: multiply the matching numbers of two vectors and add the results. For a = [2, 0] and b = [1.4, 0.6], that is 2 × 1.4 + 0 × 0.6 = 2.8. Drawn as arrows, the dot product has a simple meaning: it is big when the arrows point the same way, zero when they are at a right angle, and negative when they point in opposite directions.</p>
+  <figure class="fig">
+    {{FIG_DOT}}
+    <figcaption><b>A dot product is an alignment score.</b> One number that says “how much do these two arrows agree?”. Attention computes one of these for every pair of tokens and uses it as the raw score for “how much should I take from you?”.</figcaption>
+  </figure>
+  <p>We could take the dot product of the two tokens' embeddings directly. But that only finds tokens that are <em>similar</em>, and “it” is not similar to “dog”: one is a pronoun and the other a noun. What “it” needs is a token that <strong>fits what it is looking for</strong>. Looking for something and being something are different jobs, so attention gives each token separate vectors for them.</p>
+
+  <h2><span class="no">03</span>Three roles: query, key and value</h2>
+  <p>Every token makes three new vectors from its own vector. Each one is a single matrix multiply with a weight matrix that was learned during training and stays fixed during inference (topic 5).</p>
+  <table class="tbl">
+    <tr><th>Name</th><th>Made by</th><th>Plain-words meaning</th><th>Used for</th></tr>
+    <tr><td><strong>Query</strong> (q)</td><td class="mono">q = x · Wq</td><td>“What am I looking for?”</td><td>Compared with every key, to get scores.</td></tr>
+    <tr><td><strong>Key</strong> (k)</td><td class="mono">k = x · Wk</td><td>“What do I offer? What can I be found by?”</td><td>Compared with every query.</td></tr>
+    <tr><td><strong>Value</strong> (v)</td><td class="mono">v = x · Wv</td><td>“What do I hand over if someone picks me?”</td><td>Mixed together using the weights.</td></tr>
+  </table>
+  <p>Here <code>x</code> is one token's vector (one row), and <code>·</code> is a matrix multiply. A useful picture is a <strong>library search</strong>. The query is what you type into the search box. The keys are the labels on every book, which the search compares your words against. The values are the books' contents, which is what you actually take home.</p>
+  <div class="blk butter">
+    <span class="tag">Where the library picture breaks</span>
+    <ul>
+      <li><strong>Everyone searches at once.</strong> Every token is a searcher (it has a query) and a book (it has a key and a value) at the same time.</li>
+      <li><strong>You never get just one book.</strong> You get a blend of every book, mixed by the weights. A strong match gets most of the weight, but every token gets at least a little.</li>
+      <li><strong>Nobody wrote the labels.</strong> The model learned Wq, Wk and Wv during training. The real numbers in a query or key have no human-readable meaning, and the labels in our example below are only there to help you follow.</li>
+    </ul>
+  </div>
+  <p>Why split “what I look for” from “what I hand over”? Because the reason you pick a token is often different from what you want from it. “it” finds “dog” because dog is a noun (that is the key), but what it wants to take away is what kind of thing a dog is (that is the value).</p>
+
+  <h2><span class="no">04</span>A worked example you can do by hand</h2>
+  <p>Let's run attention on four tokens from “the dog ran because it was scared”: <code>dog</code>, <code>ran</code>, <code>because</code> and <code>it</code>. To keep the arithmetic small, each token is a vector of just <strong>4 numbers</strong>, and each query, key and value has just <strong>2 numbers</strong>. We gave the 4 input numbers made-up meanings so that you can read them.</p>
+  {{TABLE_EXAMPLE}}
+  <p>Now the three weight matrices. Each has 4 rows (one per input feature) and 2 columns (one per number in the query, key or value). Multiplying a token's row by a matrix means: for each input feature the token has, add that row of the matrix, scaled by how much of the feature the token has.</p>
+  {{TABLE_WEIGHTS}}
+  <p>In words: a pronoun asks strongly for a noun (the pronoun row of Wq is [2, 0]), an action asks for a noun, and a noun asks for an action. Nouns and animals advertise “I am a noun” in their key, and actions advertise “I am an action”. The values hand over two facts: “am I an animal?” and “am I an action?”.</p>
+  <p>Press <strong>Next</strong> to walk through the whole computation, or <strong>Play</strong> to watch it. Peach cells are being computed in this step; mint cells are the inputs being used.</p>
+  <figure class="fig">
+    <p class="fig-hint">Step through with Prev and Next. The numbers are the real results of the arithmetic, computed by the page generator and checked in NumPy.</p>
+    {{FIG_STEPS}}
+    <div class="ctl"><button class="pill" type="button" id="sa-prev">← Prev</button><button class="pill" type="button" id="sa-next">Next →</button><button class="pill" type="button" id="sa-play">Play</button><span class="count" id="sa-count"></span></div>
+    <div class="cap" id="sa-cap" aria-live="polite"></div>
+    <figcaption><b>Self-attention in ten steps.</b> Three matrix multiplies make Q, K and V; one more makes the score table; a division and a softmax turn scores into weights; and a last matrix multiply mixes the values. The weight cells are shaded by size.</figcaption>
+  </figure>
+  <p>Look at the row for “it” once more. Its query [2, 0] matched the key of “dog” (score 4) and nothing else (score 0). After scaling and softmax, it gives <strong>{{IT_W}}</strong> of its attention to “dog” and {{IT_W_OTHER}} to each other token. Its output is <strong>{{IT_OUT}}</strong>: a strong “animal” signal that came from dog's value. Before attention, nothing in the vector for “it” said “animal”; afterwards, it does.</p>
+  <p>The other rows tell their own small stories. “ran” asks for a noun, finds “dog”, and gives it {{RAN_W}} of its weight. “dog” asks for an action and splits its weight between “ran” and “because”, since “because” has a little action in it. And “because” has a query half as long as the one of “ran”, so its preference for “dog” is milder: 0.403 instead of {{RAN_W}}. <strong>A short query gives flatter weights, and an empty one gives perfectly even weights</strong>, which is how a token “doesn't care” in attention.</p>
+  <p>Here is the same computation in NumPy. It is only five lines of real work, and the printout matches the widget.</p>
+<pre class="code">import numpy as np
+X  = np.array([[1, 1, 0, 0],      # dog
+               [0, 0, 1, 0],      # ran
+               [0, 0, 0.5, 0],    # because
+               [0, 0, 0, 1]])     # it
+Wq = np.array([[0, 1], [0, 0], [1, 0], [2, 0]])
+Wk = np.array([[1, 0], [1, 0], [0, 2], [0, 0]])
+Wv = np.array([[0, 0], [1, 0], [0, 1], [0, 0]])
+
+Q, K, V = X @ Wq, X @ Wk, X @ Wv                  # (4, 2) each
+scores = Q @ K.T / np.sqrt(2)                     # (4, 4)
+weights = np.exp(scores - scores.max(axis=-1, keepdims=True))
+weights /= weights.sum(axis=-1, keepdims=True)    # softmax of each row
+out = weights @ V                                 # (4, 2)
+print(weights.round(3))
+print(out.round(3))
+
+<span class="out">[[0.123 0.505 0.249 0.123]
+ [0.578 0.141 0.141 0.141]
+ [0.403 0.199 0.199 0.199]
+ [0.849 0.05  0.05  0.05 ]]
+[[0.123 0.63 ]
+ [0.578 0.211]
+ [0.403 0.298]
+ [0.849 0.075]]</span></pre>
+  <p>In a model like GPT-2, a token may not look at tokens that come after it, so “dog” would not be allowed to see “ran”. That rule is called the causal mask, and it gets its own topic (<a href="12-causal-masking.html">topic 12</a>). The row for “it” is the last one, so it can see everything either way and its numbers would not change.</p>
+
+  <h2><span class="no">05</span>Play with it: drag the query</h2>
+  <p>In our example, queries and keys have only 2 numbers, so we can draw them as arrows on a flat plane. The mint arrows are the four keys. The peach arrow is a query, and you can move it. Watch how the weights follow the <strong>direction</strong> and the <strong>length</strong> of the query.</p>
+  <figure class="fig">
+    <p class="fig-hint">Click a token to load its query, or drag the peach dot anywhere on the grid. Everything on the right is recomputed live with the same formula.</p>
+    <div class="ctl" style="margin: 0 0 10px"><button class="pill mono qx-tok" type="button" data-i="0">dog</button><button class="pill mono qx-tok" type="button" data-i="1">ran</button><button class="pill mono qx-tok" type="button" data-i="2">because</button><button class="pill mono qx-tok" type="button" data-i="3">it</button></div>
+    {{FIG_EXPLORER}}
+    <figcaption><b>Attention as pointing.</b> A query “points at” the keys it wants. Turn it toward a key and that key's weight grows. Make the arrow longer and the choice gets sharper; make it shorter and the weights flatten out toward 0.25 each. At the very centre, the query is [0, 0], every score is 0, and the token takes an even average.</figcaption>
+  </figure>
+  <p>Try a few things. Point the query straight up, toward the key of “ran”, and the token picks up the “action” signal instead. Point it between “dog” and “ran”, and it takes some of both. Point it down and to the left, away from the keys: the scores for dog, ran and because all turn negative, but the weights still add up to 1, so the token ends up taking mostly from “it”, whose empty key [0, 0] scores a neutral 0. Softmax only cares about which scores are <em>bigger than the others</em>, not about whether they are positive.</p>
+
+  <h2><span class="no">06</span>The general rule, and the shapes in GPT-2</h2>
+  <p>Everything you just did fits in one line. This is <strong>scaled dot-product attention</strong>:</p>
+  <div class="formula"><span>Attention(Q, K, V) = softmax( Q · Kᵀ / √hd ) · V</span><span class="say">softmax runs along each row, over the keys</span></div>
+  <div class="sym">
+    <code>T</code><span>The number of tokens in the sequence. In our example T = 4.</span>
+    <code>Q</code><span>All the queries stacked as rows: shape (T, hd). Row i is the query of token i.</span>
+    <code>K</code><span>All the keys stacked as rows: shape (T, hd). <code>Kᵀ</code> is K transposed (topic 2), shape (hd, T), so that <code>Q · Kᵀ</code> computes every query-key dot product in one matrix multiply.</span>
+    <code>V</code><span>All the values stacked as rows: shape (T, hd).</span>
+    <code>hd</code><span>The head size: how many numbers are in one query, key or value. 2 in our example, 64 in GPT-2, 128 in Llama 3 8B.</span>
+    <code>√hd</code><span>A fixed scaling factor (section 07). GPT-2 divides by √64 = 8. The original paper writes hd as d<sub>k</sub>.</span>
+  </div>
+  <p>The score table <code>Q · Kᵀ</code> has shape (T, T). Row i, column j is “how much does token i's query match token j's key?”. After softmax, row i holds the weights that token i uses, and multiplying by V gives one new vector per token: shape (T, hd).</p>
+  <p>GPT-2 small has a width of d = 768, but it does not run one attention with 768-number queries. It splits the work into <strong>12 heads</strong>, each with its own 64-number queries, keys and values. How the heads are split and put back together is <a href="11-multi-head-attention.html">topic 11</a>. For now, here is one head, with the shape written at every step.</p>
+  <figure class="fig">
+    {{FIG_SHAPES}}
+    <figcaption><b>One GPT-2 attention head, shape by shape.</b> The input has one 768-number row per token. Three matrix multiplies shrink each row to a 64-number query, key and value. The score table is T × T no matter how wide the model is. The output is back to one row per token, now 64 numbers wide.</figcaption>
+  </figure>
+  <div class="blk peach">
+    <span class="tag">Common mistake</span>
+    <p>Softmax must run <strong>along each row</strong> (over the keys, the last axis), so that each token's weights add up to 1. If you run it down the columns instead, nothing crashes and every shape is still right, but each token's “weights” no longer add to 1 and the outputs are wrong. Check it: after softmax, every row of the weights should sum to 1.</p>
+  </div>
+  <div class="blk sage">
+    <span class="tag">In your engine</span>
+    <p>In GPT-2's <code>model.safetensors</code>, each layer i keeps all of its attention weights in one tensor: <code>h.i.attn.c_attn.weight</code> with shape <strong>(768, 2304)</strong>, plus <code>h.i.attn.c_attn.bias</code> with shape (2304). The 2304 columns are the queries, keys and values for all 12 heads side by side (768 each), and topic 11 shows how to split them. GPT-2 stores this matrix as <strong>(in, out)</strong>, so you compute <code>x · W + b</code> with no transpose. Many PyTorch layers store (out, in) instead, so don't copy that habit here.</p>
+    <p>You will also see <code>h.i.attn.bias</code> with shape (1, 1, 1024, 1024). Despite its name, it is not a bias you add. It is a stored copy of the causal mask (topic 12), and Hugging Face rebuilds that mask itself instead of reading it from the file. Skip it when you load weights.</p>
+  </div>
+
+  <h2><span class="no">07</span>Why divide by √hd?</h2>
+  <p>The division looks like a small detail, but leave it out and the model breaks. The problem is that <strong>dot products of long vectors are big</strong>. A dot product adds up hd products, one per position. If the numbers in a query and a key are random, centred on 0 with a typical size of 1 (a standard deviation of 1), the sum of 64 such products typically lands around ±8, and the sum of 128 around ±11. The spread grows like √hd. NumPy confirms it:</p>
+<pre class="code">rng = np.random.default_rng(0)
+for hd in (2, 64, 128):
+    q = rng.standard_normal((100_000, hd))
+    k = rng.standard_normal((100_000, hd))
+    dots = (q * k).sum(axis=1)
+    print(hd, dots.std().round(2), (dots / np.sqrt(hd)).std().round(2))
+
+<span class="out">2 1.43 1.01
+64 8.0 1.0
+128 11.34 1.0</span></pre>
+  <p>The second column is the typical size of a raw score (its standard deviation). The third is the same after dividing by √hd: back to about 1, whatever the head size. That is the whole trick. <strong>Dividing by √hd keeps the scores in the same comfortable range no matter how big the heads are.</strong></p>
+  <p>Why do big scores hurt? Recall from topic 4 that softmax depends on the <em>gaps</em> between scores, and a gap of a few units already means a huge ratio. With gaps of 10 or more, softmax gives almost all of the weight to the top score and close to nothing to the rest. The token can then copy only one other token instead of blending. Dividing by √hd is exactly the temperature from topic 4, with the temperature fixed at √hd.</p>
+  <figure class="fig">
+    <p class="fig-hint">Drag the slider to change what the scores are divided by. It starts at 8, which is what GPT-2 uses. Move it to 1 to see attention without scaling.</p>
+    {{FIG_SCALE}}
+    <div class="ctl"><span>divide by</span><input type="range" id="sc-slider" min="1" max="16" step="0.5" value="8" aria-label="Divide the scores by"><span class="tv" id="sc-val">8.0</span></div>
+    <div class="readout" id="sc-readout"></div>
+    <figcaption><b>Six real scores from one 64-number query against six keys</b> (random numbers, NumPy seed 1). Divided by 1, key 3 takes 0.992 of the weight and the others nearly vanish. Divided by 8, the top key still wins with 0.399, but keys 1 and 5 keep a real share.</figcaption>
+  </figure>
+  <ul>
+    <li><strong>The training reason.</strong> The original paper suggests that large dot products push softmax into regions where its gradients are extremely small, so the model learns slowly. Scaling avoids that.</li>
+    <li><strong>The inference reason.</strong> The weights were trained with the division, so your engine must do exactly the same division. In our small example, forgetting it moves the weight of “it” on “dog” from {{IT_W}} to {{IT_W_RAW}}. In a real model with hd = 64, the scores are 8 times too big and every attention pattern becomes far too sharp. Nothing crashes, but the text you generate becomes worse.</li>
+  </ul>
+
+  <h2><span class="no">08</span>What attention costs</h2>
+  <p>Count the work in one layer of GPT-2 for a prompt of T tokens. The score table needs one dot product of length 64 for every pair of tokens in every head, and mixing the values needs the same amount again. Adding up all 12 heads, both steps together cost <strong>4 × T² × d</strong> FLOPs (operations: one multiply plus one add counts as 2), where d = 768.</p>
+  <div class="formula"><span>4 × 1,024² × 768 = 3.22 GFLOP per layer</span><span class="say">× 12 layers = 38.7 GFLOP for one 1,024-token prompt</span></div>
+  <p>The weight matrix multiplies (making Q, K and V, the output projection, and the feed-forward block) cost 14.5 GFLOP per layer at the same length, so attention's own maths is about 18% of the total here. The important difference is how each part grows. The weight multiplies grow with T: twice the tokens, twice the work. The score table grows with T²: twice the tokens, four times the work. For GPT-2's sizes, the two parts would cost the same at T = 4,608 tokens, which is longer than GPT-2 can read. For Llama 3 8B they meet at about 26,600 tokens, so with long prompts attention becomes the bigger cost. These counts use the full table; with the causal mask of topic 12, kernels can skip about half of it.</p>
+  <p>Memory grows the same way. If you build the whole table, it holds T × T numbers for each head:</p>
+  <div class="stats">
+    <div class="stat sky"><div class="v">1,048,576</div><div class="k">scores in one head's table for GPT-2 at T = 1,024. In FP32 that is 4 MiB.</div></div>
+    <div class="stat mint"><div class="v">48 MiB</div><div class="k">for all 12 heads of one GPT-2 layer at T = 1,024. At T = 512 it is 12 MiB, a quarter.</div></div>
+    <div class="stat peach"><div class="v">4 GiB</div><div class="k">for one layer of Llama 3 8B at 8,192 tokens: 32 heads × 8,192² scores × 2 bytes (BF16).</div></div>
+  </div>
+  <p>That last number is why real engines never build the full table. Kernels such as FlashAttention compute the same result in small tiles without storing it (topic 72). And during generation, a new token only needs its own row of the table, using keys and values saved from earlier steps: that is the KV cache (topic 23). Both are later topics; for now, the shape to remember is T × T.</p>
+
+  <h2><span class="no">09</span>Attention ignores word order</h2>
+  <p>Look back at the formula. Nothing in it says which token came first. Each token compares its query with every key, and the weights depend only on the <em>contents</em> of the vectors. So if you shuffle the input tokens, every token still sees the same set of keys and values, and the outputs come out exactly the same, only shuffled.</p>
+<pre class="code">def attend(X):
+    Q, K, V = X @ Wq, X @ Wk, X @ Wv
+    s = Q @ K.T / np.sqrt(2)
+    w = np.exp(s - s.max(-1, keepdims=True)); w /= w.sum(-1, keepdims=True)
+    return w @ V
+
+order = [3, 0, 2, 1]                              # "it dog because ran"
+print(attend(X[order]).round(3))
+print(np.allclose(attend(X[order]), attend(X)[order]))
+
+<span class="out">[[0.849 0.075]
+ [0.123 0.63 ]
+ [0.403 0.298]
+ [0.578 0.211]]
+True</span></pre>
+  <p>“it” gets [0.849, 0.075] whether it comes first or last. For attention alone, “dog bites man” and “man bites dog” are the same bag of words. Real language depends on order, so models add position information to each token's vector before or inside attention. GPT-2 adds a learned position vector to every token (<a href="13-positional-encodings.html">topic 13</a>), and Llama rotates the queries and keys by an angle that depends on the position (<a href="14-rope.html">topic 14</a>).</p>
+
+  <h2><span class="no">10</span>Engineer's checklist</h2>
+  <div class="blk sage">
+    <span class="tag">In your engine</span>
+    <ul>
+      <li>For one head, attention is four steps: <strong>three projections, scores, softmax, mix</strong>. Write it plainly first, building the full T × T table. At GPT-2's 1,024 tokens that is only 48 MiB per layer, so it is fine for a first version.</li>
+      <li>The input to attention in GPT-2 is not the raw hidden state: it first goes through <code>ln_1</code> (topic 15), and the attention output is added back to the hidden state afterwards (topic 17). The golden file's <code>hidden.1</code> is the output of the <em>whole</em> first block, so it can only check attention together with the rest of the block. If you want to test attention on its own sooner, add one more tensor to your golden script: the output of the first layer's attention for one prompt.</li>
+      <li>Use the stable softmax from topic 4 (subtract the row's maximum first), in FP32, and divide by 8 <em>before</em> the softmax, not after.</li>
+    </ul>
+  </div>
+  <div class="pair">
+    <div class="blk mint">
+      <span class="tag">Do this</span>
+      <ul>
+        <li>Print the shape after every step for a small prompt: (T, 768) → (T, 64) → (T, T) → (T, 64) for one head.</li>
+        <li>Check that every row of the weights adds up to 1 and that every weight is between 0 and 1.</li>
+        <li>Test the order rule: shuffling the input rows (with no mask and no positions) should shuffle the output rows the same way.</li>
+        <li>Remember the costs: weight multiplies grow with T, and the score table grows with T².</li>
+      </ul>
+    </div>
+    <div class="blk peach">
+      <span class="tag">Common mistakes</span>
+      <ul>
+        <li>Forgetting the √hd scaling, or dividing by √d (√768 ≈ 27.7) instead of √hd (8). Both run without errors and give wrong outputs.</li>
+        <li>Running softmax over the wrong axis.</li>
+        <li>Writing Qᵀ · K instead of Q · Kᵀ, which quietly gives a (64, 64) table instead of (T, T). Forgetting the transpose altogether fails, unless T happens to be 64.</li>
+        <li>Treating <code>h.i.attn.bias</code> as a bias to add. It is the causal mask.</li>
+      </ul>
+    </div>
+  </div>
+  <div class="blk sky">
+    <span class="tag">Say it in an interview</span>
+    <ul>
+      <li>“Attention is a content-based weighted average. Each token projects a query, key and value; the query-key dot products, scaled by one over root head-dim and softmaxed per row, are the weights for mixing the values.”</li>
+      <li>“We scale by root d<sub>k</sub> because dot products of random vectors have a standard deviation of root d<sub>k</sub>. Without it, softmax saturates and gradients vanish, and at inference you must match what the model was trained with.”</li>
+      <li>“The score matrix is T by T per head, so attention compute and memory are quadratic in sequence length. That's what FlashAttention avoids storing, and why a decode step only needs one row plus the KV cache.”</li>
+    </ul>
+  </div>
+
+  <div class="next">
+    <a href="09-encoder-decoder.html">← Previous<b>9 · Encoder, decoder and encoder-decoder models</b></a>
+    <a href="11-multi-head-attention.html" style="text-align:right">Next<b>11 · Multi-head attention</b></a>
+  </div>
+</div>
+<script src="../assets/site.js?v=1"></script>
+<script>{{STEP_JS}}</script>
+<script>{{EXPLORER_JS}}</script>
+<script>{{SCALE_JS}}</script>
+</body>
+</html>

@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Causal masking · Inference Engineering</title>
+<script src="../assets/theme.js?v=10"></script>
+<link rel="stylesheet" href="../assets/site.css?v=4">
+<link rel="stylesheet" href="../assets/note.css?v=2">
+<style>
+  .note pre.code { font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; line-height: 1.55; background: var(--stone); border: 1px solid var(--stone-line); border-radius: 12px; padding: 14px 18px; margin: 16px 0; overflow-x: auto; }
+  .note pre.code .out { color: var(--mint-ink); }
+  .note pre.code .cm { color: var(--faint); }
+  .wctl { display: flex; gap: 10px; align-items: center; margin: 12px 0 0; flex-wrap: wrap; }
+  .wbtn { font: inherit; font-size: 14px; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 6px 14px; cursor: pointer; }
+  .wbtn:hover:not(:disabled) { background: var(--mint); border-color: var(--mint-line); }
+  .wbtn:disabled { opacity: 0.4; cursor: default; }
+  .wbtn:focus-visible, .cm-row:focus-visible { outline: 2px solid var(--sky-strong); outline-offset: 2px; }
+  #cm-see rect, #cm-steps rect { transition: opacity 0.25s ease, fill 0.25s ease; }
+  @media (prefers-reduced-motion: reduce) { #cm-see rect, #cm-steps rect { transition: none; } }
+</style>
+</head>
+<body>
+<div class="page note">
+  <div class="top">
+    <span class="crumbs"><a href="../index.html">Learning Log</a><span>/</span><a href="../inference.html">Inference Engineering</a></span>
+    <button class="theme" type="button" id="theme" aria-label="Switch between light and dark mode" title="Light / dark"></button>
+  </div>
+
+  <p class="kicker">Topic 12 · The Transformer</p>
+  <h1>Causal masking</h1>
+  <p class="lede">A language model learns by predicting the next word, so it must never be allowed to look at the next word. Causal masking is the small trick inside attention that enforces this, and it is also the reason past work can be cached.</p>
+  <p class="meta"><span><b>18 min</b></span><span>Go deeper: <a href="https://arxiv.org/abs/1706.03762" target="_blank" rel="noopener">Vaswani et al. 2017, Attention Is All You Need (section 3.2.3)</a></span><span><a href="https://github.com/openai/gpt-2/blob/master/src/model.py" target="_blank" rel="noopener">OpenAI, GPT-2 model.py (<code>mask_attn_weights</code>)</a></span><span><a href="https://github.com/huggingface/transformers/blob/v4.57.6/src/transformers/models/gpt2/modeling_gpt2.py" target="_blank" rel="noopener">Hugging Face, modeling_gpt2.py (v4.57.6)</a></span></p>
+  <p class="meta"><span>Builds on: softmax (topic 4), training vs inference (5), next-token prediction (8), who sees whom (9), self-attention (<a href="10-self-attention.html">10</a>) and multi-head attention (<a href="11-multi-head-attention.html">11</a>).</span></p>
+
+  <div class="blk sky">
+    <span class="tag">In short</span>
+    <ul>
+      <li>During training, a model predicts <strong>every</strong> next token of a sentence in one pass. If a token could look ahead, it would simply read its own answer. So each token is only allowed to look at <strong>itself and earlier tokens</strong>.</li>
+      <li>Drawn as a grid (row = the token looking, column = the token looked at), the allowed cells form a <strong>lower triangle</strong>.</li>
+      <li>It is done by adding <strong>−∞</strong> to the attention scores above the diagonal <strong>before softmax</strong>. Since e<sup>−∞</sup> = 0, those weights become exactly 0 and the rest still sum to 1.</li>
+      <li>The consequence that matters for serving: a token's result never depends on anything after it, so <strong>appending tokens never changes earlier results</strong>. That is what makes the KV cache possible.</li>
+    </ul>
+  </div>
+
+  <h2><span class="no">01</span>The problem: a model that can peek</h2>
+  <p>Recall how a language model is trained (topics 5 and 8). You take a real sentence, feed it in, and at every position ask the model: "what comes next?" The correct answer at each position is simply the following token of the same sentence. The answer key and the question come from the same text.</p>
+  <p>To be efficient, all positions are trained <strong>at the same time, in one forward pass</strong>. For "The cat sat on the mat", the model makes six predictions at once: after "The" it should say "cat", after "The cat" it should say "sat", and so on.</p>
+  <figure class="fig">
+    {{FIG_CHEAT}}
+    <figcaption><b>The answer key is inside the input.</b> Attention (topic 10) lets every token pull in information from other tokens. If nothing stopped it, the token at position 1 would learn the easiest trick in the world: look one step to the right and copy. Training loss would drop to almost zero and the model would learn nothing useful.</figcaption>
+  </figure>
+  <p>An everyday comparison: it's like a test where each question is printed on the back of the previous answer sheet. Unless you cover everything to the right of the question you are on, the test measures nothing. The mask is that sheet of paper. (Where the analogy breaks: a student could choose not to peek, but a model trained by gradient descent will always find and use any shortcut it is given.)</p>
+  <p>The same rule must then hold <strong>when you use the model</strong>. During generation the future really doesn't exist yet, so a token could never see it anyway. If the model had been trained with peeking, it would be relying on information that is never there at inference time, and it would break. Training and inference must see the world the same way.</p>
+
+  <h2><span class="no">02</span>The rule: look back, never ahead</h2>
+  <p>The rule is short. <strong>The token at position i may use the tokens at positions 0, 1, …, i, and nothing after.</strong> "Causal" just means "following the order of cause and effect": the past can affect the present, the future can't.</p>
+  <p>The easiest way to see it is as a grid. Each <strong>row</strong> is a token doing the looking (in attention terms, its <em>query</em>, topic 10). Each <strong>column</strong> is a token that might be looked at (its <em>key</em>). A ✓ means "allowed".</p>
+  <figure class="fig">
+    <p class="fig-hint">Click any row (or a token name on the left) to see what that token can see. Press Play to walk down the rows.</p>
+    {{FIG_SEE}}
+    <div class="wctl"><button class="wbtn" type="button" id="cm-play">Play</button></div>
+    <figcaption><b>A lower triangle.</b> Row 0 sees only itself. Each row below sees one more token than the row above. The last row sees the whole sentence. Of the 36 cells, 21 are allowed: in general n(n + 1)/2 out of n², which is just over half.</figcaption>
+  </figure>
+  <ul>
+    <li><strong>Each token sees itself.</strong> The diagonal is allowed. Without it, the first token would have nothing at all to look at.</li>
+    <li><strong>The mask depends only on positions, never on the words.</strong> Any sentence of 6 tokens uses exactly this grid.</li>
+    <li>Topic 9 showed that this triangle is what makes a model a <strong>decoder</strong>. An encoder such as BERT uses a full grid instead.</li>
+  </ul>
+
+  <h2><span class="no">03</span>How the blocking is done: add −∞ before softmax</h2>
+  <p>A quick reminder of attention (topic 10). For one head, each token has a query vector and a key vector. The <strong>score</strong> between a row token and a column token is the dot product of the row's query and the column's key, divided by √(head size). A softmax over each row turns the scores into <strong>attention weights</strong>, which are positive and sum to 1. Each token's output is then a weighted average of the value vectors.</p>
+  <p>We want the weights for future tokens to be exactly zero. The trick is to change the scores <em>before</em> the softmax: add 0 to the allowed cells and <strong>minus infinity</strong> to the forbidden ones. Softmax exponentiates every score, and e<sup>−∞</sup> = 0. So a score of −∞ turns into a weight of exactly 0, while the remaining weights are shared out among the allowed tokens and still sum to 1.</p>
+  <p>Here it is on four tokens with a head size of 4, so the scale factor is √4 = 2. The query and key vectors were chosen by hand to be easy to follow, and every number below comes from a real NumPy run (the code is after the widget).</p>
+  <figure class="fig">
+    <p class="fig-hint">Use Next and Prev to walk through the five steps, or press Play. Darker cells are bigger numbers; peach cells are −∞.</p>
+    {{FIG_STEPS}}
+    <div class="wctl"><button class="wbtn" type="button" id="cs-prev">← Prev</button><button class="wbtn" type="button" id="cs-next">Next →</button><button class="wbtn" type="button" id="cs-play">Play</button></div>
+    <figcaption><b>Mask, then softmax.</b> Before masking, the word "The" was paying most attention to "sat" and "on" (weights 0.311 each), words that come after it. After masking, it can only attend to itself. Rows lower down keep more of their choices, because more of the sentence lies behind them.</figcaption>
+  </figure>
+<pre class="code">import numpy as np
+q = np.array([[1,0,1,0], [0,2,0,1], [1,1,0,1], [0,1,2,0]], float)   <span class="cm"># one query per token</span>
+k = np.array([[1,1,0,0], [0,1,1,1], [2,0,0,1], [1,0,1,1]], float)   <span class="cm"># one key per token</span>
+
+S = q @ k.T / np.sqrt(4)                               <span class="cm"># (4, 4) scores</span>
+mask = np.where(np.tri(4, dtype=bool), 0.0, -np.inf)   <span class="cm"># 0 on/below the diagonal, -inf above</span>
+S = S + mask                                           <span class="cm"># BEFORE softmax</span>
+P = np.exp(S - S.max(axis=1, keepdims=True))           <span class="cm"># exp(-inf) = 0</span>
+P = P / P.sum(axis=1, keepdims=True)
+print(P.round(3)); print(P.sum(axis=1))
+
+<span class="out">[[1.    0.    0.    0.   ]</span>
+<span class="out"> [0.378 0.622 0.    0.   ]</span>
+<span class="out"> [0.274 0.274 0.452 0.   ]</span>
+<span class="out"> [0.167 0.455 0.102 0.276]]</span>
+<span class="out">[1. 1. 1. 1.]</span></pre>
+  <p><code>np.tri(4)</code> makes a 4 × 4 matrix of ones on and below the diagonal (a lower triangle); <code>np.where</code> turns it into 0 or −∞. Let's read one row by hand. Row "cat" has scores 1.0 (for "The") and 1.5 (for itself); the other two are −∞. Subtracting the row's largest score (1.5) and exponentiating gives e<sup>−0.5</sup> = 0.607 and e<sup>0</sup> = 1, and two zeros. The sum is 1.607, so the weights are 0.607 / 1.607 = 0.378 and 1 / 1.607 = 0.622.</p>
+
+  <h3>The general rule, with real shapes</h3>
+  <div class="formula"><span>weights = softmax( Q·Kᵀ / √hd + M )</span><span class="say">M[i, j] = 0 if j ≤ i, and −∞ if j &gt; i</span></div>
+  <ul>
+    <li><strong>Q</strong> holds the queries of the T tokens and <strong>K</strong> holds their keys, each of shape (T, hd) for one head, where <strong>hd</strong> is the head size. For GPT-2 small, hd = 64, so the scale is 1/√64 = 1/8.</li>
+    <li><strong>Q·Kᵀ</strong> has shape (T, T): one score for every (row token, column token) pair. <strong>M</strong>, the mask, has the same (T, T) shape and is the same for every head, every layer and every sentence of that length.</li>
+    <li>For a batch of B sentences and H heads, the scores have shape (B, H, T, T). The mask is stored once as (1, 1, T, T) and broadcast (topic 2) over B and H. GPT-2 small at T = 1,024 has 12 heads × 1,024 × 1,024 ≈ 12.6 M scores per layer, and the mask hides 523,776 of every 1,048,576, just under half.</li>
+  </ul>
+
+  <h2><span class="no">04</span>Why "minus infinity", and what real code uses</h2>
+  <p>Any number that makes e<sup>x</sup> round to 0 would do. In float32, e<sup>−104</sup> already rounds to 0, so "very negative" works as well as −∞. Different code bases pick different values:</p>
+  <table class="tbl">
+    <tr><th>Code</th><th>Value added (or put) above the diagonal</th><th>How</th></tr>
+    <tr><td>OpenAI's original GPT-2 (TensorFlow)</td><td class="mono">−1e10</td><td><code>w = w*b - 1e10*(1-b)</code>, where b is the 0/1 triangle</td></tr>
+    <tr><td>Hugging Face GPT-2, eager path (v4.57)</td><td class="mono">−3.4028e38</td><td><code>torch.where(mask, scores, finfo(float32).min)</code>, the most negative float32</td></tr>
+    <tr><td>This note, NumPy</td><td class="mono">−inf</td><td>added to the scores</td></tr>
+  </table>
+  <p>Two traps are worth knowing, because both produce silent garbage rather than a crash:</p>
+  <ul>
+    <li><strong>A row where every cell is masked gives NaN.</strong> Softmax of [−∞, −∞] is 0/0, which is NaN ("not a number"), and one NaN spreads through everything after it. This can't happen with a pure causal mask (the diagonal is always allowed), but it can when you combine it with a padding mask (section 08). Using a large finite negative number instead of −∞ avoids it, because softmax of [−1e10, −1e10] is just [0.5, 0.5].</li>
+    <li><strong>Very large numbers don't fit in half precision.</strong> FP16's largest value is 65,504, so −1e10 becomes −∞ in FP16. That's why Hugging Face picks the minimum <em>of the dtype in use</em> rather than a fixed constant.</li>
+  </ul>
+<pre class="code">def softmax(x):
+    e = np.exp(x - x.max()); return e / e.sum()
+print(softmax(np.array([-np.inf, -np.inf])))          <span class="cm"># a fully masked row</span>
+print(softmax(np.array([-1e10, -1e10])))
+print(np.float16(-1e10), np.finfo(np.float32).min)
+
+<span class="out">[nan nan]</span>
+<span class="out">[0.5 0.5]</span>
+<span class="out">-inf -3.4028235e+38</span></pre>
+
+  <h2><span class="no">05</span>The wrong way: masking after softmax</h2>
+  <p>A natural first idea is "compute the weights normally, then set the future ones to zero". It looks equivalent, but it isn't. The softmax has already shared out each row's total of 1 among <em>all</em> the tokens, including the future ones. Zeroing those afterwards throws their share away, so the row no longer sums to 1.</p>
+  <figure class="fig">
+    {{FIG_WRONG}}
+    <figcaption><b>The future still shapes the result.</b> On the left, row "The" keeps a weight of only 0.189: the other 81% was handed to future tokens and then deleted. Its output becomes a weighted average whose weights don't add up to 1, so it is too small, and by an amount that depends on the hidden future words. That's a leak, just a quieter one.</figcaption>
+  </figure>
+  <p>You could repair it by dividing each row by its new sum, and you would get the right answer back (the right-hand matrix). But that's an extra pass over a (T, T) matrix for nothing. Masking before softmax is both correct and cheaper, and it's what every real implementation does.</p>
+
+  <h2><span class="no">06</span>The payoff: earlier rows never change</h2>
+  <p>Because row i looks only at columns 0 to i, nothing to the right of a token can ever affect it. So if you append a new token to the end of the sequence, the results for all the old tokens stay exactly the same. Only one new row of work appears.</p>
+  <figure class="fig">
+    {{FIG_APPEND}}
+    <figcaption><b>Append a fifth token and compare.</b> The NumPy check gives a largest difference of 0.0 between the old 4 × 4 weights and the top-left 4 × 4 of the new ones, and 0.0 between the old and new outputs for the first four tokens. The new token has its own query and key, so its row is new, but nothing above it moved.</figcaption>
+  </figure>
+  <p>This holds through every layer, because each layer's output for token i depends only on the previous layer's outputs for tokens 0 to i. During generation it means the model never needs to redo the work for old tokens: their keys and values can be stored and reused. That store is the <strong>KV cache</strong>, covered properly in Part 4.</p>
+
+  <h2><span class="no">07</span>Training vs generation: the same rule, different shapes</h2>
+  <p>So far the queries and the keys were the same tokens, giving a square grid. During generation that isn't always true, and the mask changes shape. The rule stays the same: a token may see every token up to and including its own position.</p>
+  <figure class="fig">
+    {{FIG_SHAPES}}
+    <figcaption><b>Count from the bottom-right corner.</b> When you process only new tokens against a longer list of keys (old ones kept from earlier steps plus the new ones), the new tokens are the <em>last</em> rows of the full triangle. One new token is the bottom row, which sees everything. That's why a single-token generation step needs no mask at all.</figcaption>
+  </figure>
+  <ul>
+    <li><strong>Training, or reading a prompt in one go</strong> (prefill, Part 4): T queries against T keys, the plain triangle.</li>
+    <li><strong>One generation step:</strong> 1 query against all the keys so far. Every key is in the past or is the token itself, so nothing is masked.</li>
+    <li><strong>A chunk of new tokens</strong> (used when a long prompt is processed in pieces): the new tokens may see all the old keys plus a staircase over the new ones. The original GPT-2 code describes its mask as ones in the lower triangle "counting from the lower right corner", and Hugging Face takes the same slice: <code>bias[:, :, key_len - query_len : key_len, :key_len]</code>.</li>
+  </ul>
+
+  <h2><span class="no">08</span>Padding masks: a different mask for a different reason</h2>
+  <p>When prompts of different lengths are put into one batch as a rectangular array, the shorter ones are filled up with <strong>padding</strong> tokens. Those are fake, so no real token should attend to them. A <strong>padding mask</strong> blocks the padding columns. It is combined with the causal mask cell by cell: a cell is allowed only if both masks allow it.</p>
+  <p>For example, if "I am happy" (3 tokens) is padded to 5 to share a batch with a 5-token prompt, its row for "happy" may use "I", "am" and "happy" (causal mask) but not the two pads after it (padding mask). The causal mask is about time: don't look ahead. The padding mask is about which tokens are real: don't look at filler. Many inference engines avoid padding completely by packing sequences back to back and telling the attention kernel where each one starts, which is covered later.</p>
+  <p>You have already met this. When you ran <code>make_golden.py</code>, Hugging Face printed "The attention mask and the pad token id were not set" and "cannot be inferred from input because pad token is same as eos token". That warning is about the <strong>padding</strong> mask, not the causal one: GPT-2 has no separate pad token, so Hugging Face can't tell padding from a real end-of-text token. You ran one unpadded prompt at a time, so there was no padding, and the warning was harmless. The causal mask was applied regardless.</p>
+
+  <h2><span class="no">09</span>GPT-2's mask inside the safetensors file</h2>
+  <p>If you list the tensors in GPT-2's <code>model.safetensors</code>, you'll find one per layer that isn't a weight at all: <code>h.0.attn.bias</code> to <code>h.11.attn.bias</code>. Despite the name, it is not a bias. It's the causal mask itself. It ended up in the file as a leftover: older versions of the PyTorch code kept the mask as a saved buffer, so it was written into checkpoints along with the weights.</p>
+  <div class="stats">
+    <div class="stat sky"><div class="v">(1, 1, 1024, 1024)</div><div class="k">shape of each <code>h.N.attn.bias</code>, dtype F32. Reading its first rows gives 1, 0, 0, …; 1, 1, 0, …: the lower triangle, as 1.0 and 0.0.</div></div>
+    <div class="stat peach"><div class="v">48 MiB</div><div class="k">12 layers × 1,024 × 1,024 × 4 bytes of 0s and 1s, about 9% of the 548 MB file. It's 12 identical copies of a matrix you can compute in one line.</div></div>
+    <div class="stat mint"><div class="v">not loaded</div><div class="k">Hugging Face v4.57 rebuilds the mask in code (<code>torch.tril(...)</code>, as bool, <code>persistent=False</code>) and quietly ignores the file's copy. Its default attention path (SDPA) doesn't read that buffer either: it gets a mask from <code>create_causal_mask</code>, or just tells the kernel <code>is_causal</code>.</div></div>
+  </div>
+  <div class="blk sage">
+    <span class="tag">In your engine</span>
+    <ul>
+      <li><strong>Skip <code>h.N.attn.bias</code> when loading.</strong> Don't multiply by it or add it. Compute the rule on the fly instead: key j is allowed for query i when j ≤ i + (number of keys − number of queries). That costs nothing and works at any length.</li>
+      <li><strong>Watch the name trap.</strong> <code>h.0.attn.c_attn.bias</code>, the real bias of the Q/K/V projection with shape (2304,), <em>also</em> ends in <code>attn.bias</code>. A filter like "skip names ending in attn.bias" throws away a real weight. Match the whole name <code>h.{N}.attn.bias</code> exactly.</li>
+      <li><strong>Mask before softmax, with a value that suits your dtype</strong> (−∞ in float32 is fine for a causal-only mask; the most negative finite value is safer once padding is involved).</li>
+      <li><strong>Check every row of the golden file, not only the last one.</strong> We ran GPT-2 on your prompt "How are you?" with the mask switched off. In <code>p0.hidden.1</code> the last row still matched your golden file exactly (difference 0.0), while row 0 was off by up to 35.7. Even the greedy next token (ID 198, a newline) came out the same. The last token sees everything whether or not there is a mask, so a test that only looks at the final token can miss a missing mask. By <code>p0.hidden.12</code>, every row was wrong by 23 or more.</li>
+    </ul>
+  </div>
+
+  <h2><span class="no">10</span>The engineer's view</h2>
+  <ul>
+    <li><strong>A simple implementation wastes almost half its attention work.</strong> It computes all T × T scores, including those it is about to replace with −∞. For one GPT-2 layer at T = 1,024, Q·Kᵀ costs 2 × T² × hd × H = 2 × 1,024² × 64 × 12 ≈ 1.6 GFLOP, and nearly half of it is thrown away. Fast attention kernels (FlashAttention, Part 9) work in tiles and skip the tiles that lie entirely above the diagonal, which saves most of that.</li>
+    <li><strong>Don't store the mask; compute it.</strong> GPT-2's 1,024 × 1,024 float32 mask is 4 MiB. Llama 3.1 8B allows 131,072 positions, and a float32 mask of that size would be 64 GiB, more than the whole model. Real engines compare row and column indices inside the kernel instead.</li>
+    <li><strong>The mask is what makes caching legal.</strong> Section 06 is the foundation of the KV cache, prefix caching and much of Part 4. If a model were bidirectional, none of that would work.</li>
+  </ul>
+  <div class="pair">
+    <div class="blk mint">
+      <span class="tag">Do this</span>
+      <ul>
+        <li>Apply the mask to the scores, before softmax, in every attention layer.</li>
+        <li>Use the bottom-right offset when the number of queries differs from the number of keys.</li>
+        <li>Test with prompts of several tokens and compare every position against a reference.</li>
+        <li>Combine causal and padding masks with AND, and make sure no row ends up fully masked.</li>
+      </ul>
+    </div>
+    <div class="blk peach">
+      <span class="tag">Common mistakes</span>
+      <ul>
+        <li>Zeroing weights after softmax, so rows no longer sum to 1.</li>
+        <li>Masking the wrong triangle (allowing j ≥ i), which makes each token see itself and the future instead of the past.</li>
+        <li>Treating <code>attn.bias</code> as a weight, or deleting <code>attn.c_attn.bias</code> along with it.</li>
+        <li>Using a top-left-aligned triangle for a decode step, which leaves the new token seeing only the first key.</li>
+      </ul>
+    </div>
+  </div>
+  <div class="blk sky">
+    <span class="tag">Say it in an interview</span>
+    <ul>
+      <li>"A decoder trains every position in parallel, so without a causal mask each position could read its own target. We add −∞ to scores above the diagonal before softmax, which gives exactly zero weight to future tokens while the rest still sum to one."</li>
+      <li>"Because row i only depends on tokens 0 to i, appending a token never changes earlier results. That's why we can cache keys and values during decoding."</li>
+      <li>"Production kernels don't materialise the mask. They compare indices on the fly and skip tiles above the diagonal, which saves roughly half the attention compute in prefill."</li>
+    </ul>
+  </div>
+
+  <div class="next">
+    <a href="11-multi-head-attention.html">← Previous<b>11 · Multi-head attention</b></a>
+    <a href="13-positional-encodings.html" style="text-align:right">Next<b>13 · Positional encodings: absolute and learned</b></a>
+  </div>
+</div>
+<script src="../assets/site.js?v=1"></script>
+<script>{{SEE_JS}}</script>
+<script>{{STEPS_JS}}</script>
+</body>
+</html>

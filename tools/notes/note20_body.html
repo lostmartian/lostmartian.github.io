@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Sliding-window and hybrid attention · Inference Engineering</title>
+<script src="../assets/theme.js?v=10"></script>
+<link rel="stylesheet" href="../assets/site.css?v=4">
+<link rel="stylesheet" href="../assets/note.css?v=2">
+<style>
+  .note pre.code { font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; line-height: 1.55; background: var(--stone); border: 1px solid var(--stone-line); border-radius: 12px; padding: 14px 18px; margin: 16px 0; overflow-x: auto; }
+  .note pre.code .out { color: var(--mint-ink); }
+  .note pre.code .cm { color: var(--faint); }
+  .ctl { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin: 14px 0 0; font-size: 14px; color: var(--soft); }
+  .ctl label { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 240px; }
+  .ctl input[type=range] { flex: 1; min-width: 120px; max-width: 420px; accent-color: var(--mint-strong); }
+  .ctl .tv { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 15px; color: var(--ink); min-width: 30px; }
+  .btn { font: 13px Inter, -apple-system, sans-serif; color: var(--sky-ink); background: var(--sky); border: 1px solid var(--sky-line); border-radius: 999px; padding: 5px 14px; cursor: pointer; }
+  .btn:disabled { opacity: 0.45; cursor: default; }
+  .btn.on { color: var(--mint-ink); background: var(--mint); border-color: var(--mint-line); }
+  .stepcap { font-size: 15px; color: var(--ink); background: var(--stone); border: 1px solid var(--stone-line); border-radius: 10px; padding: 11px 15px; margin-top: 12px; min-height: 50px; }
+  .stepcap .n { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 13px; color: var(--faint); margin-right: 8px; }
+  .readout .soft { color: var(--soft); }
+  #mk-box svg .row { cursor: pointer; }
+  #mk-box svg .row:hover rect.lab { stroke: var(--mint-strong); stroke-width: 2; }
+  .fade { transition: opacity 0.35s ease, fill 0.35s ease; }
+  @media (prefers-reduced-motion: reduce) { .fade { transition: none; } }
+</style>
+</head>
+<body>
+<div class="page note">
+  <div class="top">
+    <span class="crumbs"><a href="../index.html">Learning Log</a><span>/</span><a href="../inference.html">Inference Engineering</a></span>
+    <button class="theme" type="button" id="theme" aria-label="Switch between light and dark mode" title="Light / dark"></button>
+  </div>
+
+  <p class="kicker">Topic 20 · The Transformer</p>
+  <h1>Sliding-window and hybrid attention</h1>
+  <p class="lede">Full attention lets every token look at every earlier token, so its work and memory grow with the text; sliding-window attention looks only at the last W tokens, and hybrid models swap some attention layers for layers that keep a fixed-size running summary instead of a growing cache.</p>
+  <p class="meta"><span><b>20 min</b></span><span>Go deeper: <a href="https://arxiv.org/abs/2310.06825" target="_blank" rel="noopener">Jiang et al. 2023, Mistral 7B (section 2)</a></span><span><a href="https://arxiv.org/abs/2503.19786" target="_blank" rel="noopener">Gemma Team 2025, Gemma 3 (sections 2 and 5.2)</a></span><span><a href="https://arxiv.org/abs/2312.00752" target="_blank" rel="noopener">Gu and Dao 2023, Mamba</a></span></p>
+  <p class="meta"><span>Builds on: attention (<a href="10-self-attention.html">10</a>), the causal mask (<a href="12-causal-masking.html">12</a>), the Transformer block (<a href="17-residual-stream-transformer-block.html">17</a>), the KV cache and prefill vs decode (topic 5), memory-bound decode (topic 1).</span></p>
+
+  <div class="blk sky">
+    <span class="tag">In short</span>
+    <ul>
+      <li>Full causal attention compares every token with every earlier one, so the work grows with <strong>T²</strong> (T = number of tokens) and the cache of keys and values grows with <strong>T</strong>.</li>
+      <li><strong>Sliding-window attention</strong> lets each token see only itself and the W − 1 tokens before it. Its cache per layer <strong>stops growing at W tokens</strong>, and stacking layers still lets information travel about <strong>W × layers</strong> tokens back. Mistral 7B v0.1 used W = 4,096 in all 32 layers.</li>
+      <li>Most models <strong>interleave</strong> local (sliding) layers with a few global (full) layers: Gemma 2 alternates 1:1, Gemma 3 uses 5 local layers per global one, with a 1,024-token window.</li>
+      <li><strong>Hybrid</strong> models mix attention layers with <strong>state-space layers</strong> such as Mamba, which keep a fixed-size running summary, like an RNN. Jamba has 1 attention layer per 8; Nemotron-H 8B has 4 attention layers out of 52. For the engine, this means <strong>different layers need different kinds of cache</strong>.</li>
+    </ul>
+  </div>
+
+  <h2><span class="no">01</span>The problem: full attention grows with the text</h2>
+  <p>In topics 10 and 12 you saw causal self-attention: the token at position t compares its <em>query</em> with the <em>keys</em> of every token from position 0 to t, turns the scores into weights with softmax, and mixes those tokens' <em>values</em>. Every earlier token is visible. This is called <strong>full</strong> (or <strong>global</strong>) attention.</p>
+  <p>That visibility has two costs, and both grow with the length T of the text:</p>
+  <ul>
+    <li><strong>Work.</strong> Token t does t + 1 comparisons, so a whole text of T tokens does 1 + 2 + … + T = T(T + 1)/2 comparisons in each layer. Double the text and the work roughly <strong>quadruples</strong>. That is what "attention is quadratic" means.</li>
+    <li><strong>Memory.</strong> During generation, the keys and values of all earlier tokens are kept in the KV cache (topic 5) so they are not recomputed. That cache grows by one row per token per layer, forever. For a Mistral 7B-shaped model (32 layers, 8 key/value heads of size 128, BF16), each token costs 2 × 8 × 128 × 2 bytes = <strong>4 KiB per layer</strong>, or 128 KiB across all 32 layers. A 32,768-token conversation therefore needs <strong>4 GiB</strong> of cache for one user, and 131,072 tokens need 16 GiB.</li>
+  </ul>
+  <p>The question for this topic is: <em>does every token really need to see every earlier token, in every layer?</em></p>
+
+  <h2><span class="no">02</span>Sliding-window attention: only look at the last W tokens</h2>
+  <p>The simplest answer is to give each token a <strong>window</strong>. In sliding-window attention (SWA), the token at position i may look at itself and the W − 1 tokens just before it, and nothing older. As i moves forward, the window slides forward with it. W is the <strong>window size</strong>.</p>
+  <p>An everyday picture: reading a long book through a cardboard frame that shows only the last few lines. You can still follow the story, because what you read earlier has already shaped your understanding. <strong>Where the analogy breaks:</strong> a person carries that understanding in one head, while a Transformer carries it in the <em>vectors of the tokens</em>, passed up through the layers. Section 04 shows how that works and where its limits are.</p>
+  <p>Technically, SWA is just a different mask (topic 12). The causal mask allows a pair when the key's position j is not after the query's position i (j ≤ i). The sliding mask adds one more condition: j must also be <em>within the last W positions</em>, which is j &gt; i − W. That is exactly the rule in Hugging Face's mask code (<code>kv_idx &gt; q_idx - sliding_window</code>, added on top of the causal mask). Nothing else in attention changes: same queries, keys, values and softmax, just fewer allowed pairs.</p>
+  <figure class="fig">
+    <p class="fig-hint">Drag the window size W. Click any row to pick the token doing the looking; its row is highlighted and listed below.</p>
+    <div id="mk-box"></div>
+    <div class="ctl"><label>Window W <input type="range" id="mk-w" min="1" max="12" step="1" value="4" aria-label="Window size"><span class="tv" id="mk-wv">4</span></label></div>
+    <div class="readout" id="mk-out"></div>
+    <figcaption><b>Read the grid by rows.</b> Each row is a token asking "whom may I look at?"; the green cells are the answer. Grey cells above the diagonal are the future, blocked by the causal mask. Faded cells below the band are the past that the window has slid away from. At W = 12 the band covers everything and you get plain causal attention back; at W = 1 each token sees only itself.</figcaption>
+  </figure>
+  <p>Look at the default (W = 4) and click on "it". It can see "and then dropped it" but <strong>not "ball"</strong>, the word it refers to. In this one layer, "it" cannot attend to "ball" directly. That looks like a fatal flaw, but section 04 shows why it isn't.</p>
+
+  <h2><span class="no">03</span>A worked example: counting the pairs</h2>
+  <p>Here is the mask for 6 tokens and a window of 3, built with NumPy in the same way as the widget:</p>
+{{CODE_MASK}}
+  <p>Row by row: token 0 sees only itself; token 1 sees tokens 0 and 1; token 2 sees 0, 1 and 2. From token 3 on, every row has exactly 3 ones, because the window is full and slides along. Full causal attention would allow 21 pairs (1 + 2 + 3 + 4 + 5 + 6); the window allows 15.</p>
+  <p>The general rule is that, once T is much larger than W, full causal attention needs about T²/2 comparisons per layer, while sliding attention needs about <strong>T × W</strong>. Doubling the text now only <strong>doubles</strong> the work. For T = 32,768 and W = 4,096, that is about 4 times fewer comparisons per layer, because T²/2 ÷ (T × W) = T ÷ 2W = 4. Counted exactly, it is 536,887,296 pairs against 125,831,168, or 4.3 times fewer. (The factor of 8 you will meet in section 05 is about cache memory, T ÷ W, not comparisons.)</p>
+  <div class="formula"><span>allowed(i, j) = (j ≤ i) and (j &gt; i − W)</span><span class="say">i = position of the query (the looker), j = position of the key (the looked-at), W = window size</span></div>
+
+  <h2><span class="no">04</span>Why the model doesn't forget everything: layers stack</h2>
+  <p>If each layer sees only W tokens, how can a model with W = 4,096 use information from 20,000 tokens ago? The answer is that layers <strong>stack</strong>. After layer 1, each token's vector already contains a mix of its W neighbours. When layer 2 looks at those neighbours, it is looking at vectors that themselves summarise W tokens each. So with every layer, the reach extends roughly W tokens further back, like a rumour passed along a line of people. Step through it:</p>
+  <figure class="fig">
+    <p class="fig-hint">Press Next (or Play) to add layers. The highlighted cells are every input token that can influence the last token's vector at the top. Here W = 3 and the text is 16 tokens long.</p>
+    <div id="rf-box"></div>
+    <div class="ctl"><button class="btn" type="button" id="rf-prev">← Prev</button><button class="btn" type="button" id="rf-next">Next →</button><button class="btn" type="button" id="rf-play">Play</button><button class="btn" type="button" id="rf-reset">Reset</button></div>
+    <div class="stepcap" id="rf-cap"></div>
+    <figcaption><b>The receptive field grows by W − 1 tokens per layer.</b> The "receptive field" is the set of input tokens that can affect a given output. With one layer, the last token sees 3 tokens; each extra layer reaches 2 tokens further back. This cone shape is the same idea Mistral's paper draws in its Figure 1.</figcaption>
+  </figure>
+  <p>The exact count is k × (W − 1) + 1 tokens after k layers, which the NumPy check below confirms:</p>
+{{CODE_REACH}}
+  <p>For Mistral 7B, with W = 4,096 and 32 layers, that gives 32 × 4,095 + 1 = 131,041 tokens. The paper's own description lets a token see positions i − W to i, which is W + 1 tokens, so it counts W × layers = 131,072 instead; either way, it calls it "a theoretical attention span of approximately 131K tokens". Note the word <strong>theoretical</strong>: information from far back has to be relayed through many layers and gets diluted on the way, so a sliding-window model is weaker at precise long-range recall (for example, quoting an exact number from 50,000 tokens earlier) than a model with full attention. This is why most newer models keep <em>some</em> full-attention layers (section 06).</p>
+
+  <h2><span class="no">05</span>What it saves: a cache that stops growing</h2>
+  <p>Because no token ever looks further back than W positions, keys and values older than that are never needed again. So the cache can be a fixed set of W slots used in a circle, called a <strong>rolling buffer cache</strong>: the keys and values of token i are written to slot <code>i mod W</code> ("the remainder of i divided by W"), overwriting the token that is now too old to matter.</p>
+  <figure class="fig">
+    {{FIG_ROLL}}
+    <figcaption><b>A rolling buffer with W = 4 slots.</b> Tokens 0 to 3 fill the four slots. Token 4 goes into slot 4 mod 4 = 0 and overwrites token 0, which has just left the window. After token 9, the slots hold 8, 9, 6 and 7: exactly the last 4 tokens, in rotated order. The order doesn't matter to attention, as long as each key keeps its own position information.</figcaption>
+  </figure>
+  <p>For Mistral 7B, the cache per layer is now capped at 4,096 tokens × 4 KiB = 16 MiB per sequence, whatever the length. Across 32 layers that is 512 MiB, against 4 GiB with full attention at 32,768 tokens. The Mistral paper reports the same factor: "On a sequence length of 32k tokens, this reduces the cache memory usage by 8x". At 131,072 tokens the saving would be 32 times.</p>
+  <div class="blk butter">
+    <span class="tag">Always read the config</span>
+    <p>Mistral 7B v0.1's <code>config.json</code> has <code>"sliding_window": 4096</code>. The later Mistral-7B-Instruct-v0.2 and Mistral-7B-v0.3 configs have <code>"sliding_window": null</code>, meaning plain full attention. Mixtral 8x7B's config is also <code>null</code>, and its paper says it supports "a fully dense context length of 32k tokens". The model family name doesn't tell you; the config field does.</p>
+  </div>
+
+  <h2><span class="no">06</span>Interleaving local and global layers</h2>
+  <p>Pure sliding windows are cheap but weak at long-range recall. Full attention is strong but expensive. The common compromise is to make <strong>most layers local</strong> (sliding window) and <strong>a few layers global</strong> (full attention). The local layers handle nearby context cheaply, and the occasional global layer can reach anywhere in the text directly.</p>
+  <ul>
+    <li><strong>Gemma 2</strong> alternates the two "in every other layer", 1 local : 1 global. Its paper sets the local window to 4,096 tokens and the global span to 8,192.</li>
+    <li><strong>Gemma 3</strong> uses <strong>5 local layers for every global one</strong>, starting with a local layer, and shrinks the window to just <strong>1,024 tokens</strong>, while the global layers handle a 128K context. Its report found the impact on perplexity "minimal" when changing the ratio, even at 7 local per global, and that the window "can be reduced significantly without impacting perplexity".</li>
+  </ul>
+  <p>The memory effect is large. Take Gemma 3 27B: its config has 62 layers, 16 key/value heads of size 128, a window of 1,024 and <code>sliding_window_pattern: 6</code>, so every sixth layer is global, which gives 10 global and 52 local layers. Each token costs 2 × 16 × 128 × 2 bytes = 8 KiB per layer in BF16. At a 128K (131,072-token) context, one sequence would need <strong>62 GiB</strong> of cache if all 62 layers were global, but only <strong>10.4 GiB</strong> with Gemma 3's pattern (10 GiB for the global layers plus 0.4 GiB for the capped local ones). The Gemma 3 report makes the same point for a 2B model at 32K: the KV cache adds 60% on top of the model's memory with global-only attention, and less than 15% once most layers are local with a 1,024-token window.</p>
+
+  <h2><span class="no">07</span>Attention sinks: why the first tokens matter</h2>
+  <p>One warning before moving on. If you take a model that was <em>trained with full attention</em> and simply chop its cache to the last W tokens at inference, quality collapses as soon as the first tokens fall out of the window. The StreamingLLM paper (Xiao et al. 2023) found why: models put a lot of attention on the very first tokens, even when they carry no meaning, because softmax forces the weights to add up to 1 and the model needs somewhere to "park" attention it doesn't want to use. They called these first tokens <strong>attention sinks</strong>. Keeping just the first few tokens (they "default to using four initial tokens") plus the recent window restores most of the quality, and lets such models run stably on streams of millions of tokens. This is an inference-time trick for full-attention models; models trained with sliding windows, like Mistral 7B v0.1, don't need it. Cache eviction schemes like this come back later (topic 66).</p>
+
+  <h2><span class="no">08</span>State-space layers: a running summary instead of a notebook</h2>
+  <p>Sliding windows cap the cache, but each attention layer still stores W rows of keys and values. Is there a layer that stores <em>no</em> per-token history at all? Yes: the <strong>state-space layer</strong>, of which <strong>Mamba</strong> (Gu and Dao, 2023) is the best-known kind.</p>
+  <p>Here is the intuition. Attention is like keeping a <strong>notebook</strong>: every token adds a page (its key and value), and each new token may reread any page. A state-space layer is like keeping a <strong>running summary</strong> on a small whiteboard of fixed size: each new token updates the summary, and then the old details are gone. That makes it a kind of recurrent neural network (RNN): one fixed-size state, updated once per token.</p>
+  <figure class="fig">
+    {{FIG_SSM}}
+    <figcaption><b>Notebook versus whiteboard.</b> Top: attention stores one key/value row per token, so after 4 tokens the cache has 4 rows, and after a million tokens it has a million. Bottom: a state-space layer keeps one state h, here a single number, and updates it with each token. The numbers are from the toy example below: keep half of the old state and add the new input.</figcaption>
+  </figure>
+  <p>The simplest possible version, with the state h being a single number:</p>
+  <div class="formula"><span>h<sub>t</sub> = a · h<sub>t−1</sub> + b · x<sub>t</sub>,&nbsp;&nbsp; y<sub>t</sub> = c · h<sub>t</sub></span><span class="say">h = the state (summary so far), x = the new token's input, a = how much of the old summary to keep, b = how much of the new input to add</span></div>
+{{CODE_SSM}}
+  <p>Follow the state: token 0 puts 1.0 in; tokens 1 and 2 add nothing, so the memory of token 0 fades by half each step (0.5, then 0.25); token 3 adds 2.0 on top of what is left of the old memory, giving 2.125. The state is always one number, however long the input gets. Real Mamba layers have much bigger states and one more key idea: they are <strong>selective</strong>. In the toy, a and b are fixed; in Mamba, the equivalent numbers are <strong>computed from the current token</strong>, so the layer can decide, token by token, to hold on to something important or to ignore filler. That selectivity is what made state-space layers competitive with attention on language.</p>
+  <p>How big is the state in a real model? In Jamba v0.1 (width 4,096), each Mamba layer keeps a state of 8,192 × 16 numbers plus a small convolution buffer of 8,192 × 4, which matches the cache shapes in Hugging Face's Jamba code: 163,840 numbers, or about <strong>0.31 MiB per layer per sequence</strong> in BF16. It is the same at 10 tokens and at 256,000 tokens. An attention layer of the same model reaches that size after only 80 tokens (4 KiB per token).</p>
+  <p>The price is the one you would expect from a whiteboard: details that were overwritten are gone. A pure state-space model cannot go back and reread an exact phrase from far earlier the way attention can, which shows up on tasks like copying or precise lookup. That is the main reason to mix in a few attention layers.</p>
+
+  <h2><span class="no">09</span>Hybrid models: mostly state-space, a little attention</h2>
+  <p>A <strong>hybrid</strong> model stacks both kinds of layers: many cheap state-space (or sliding) layers for most of the work, plus a few full-attention layers for precise long-range lookup.</p>
+  <figure class="fig">
+    {{FIG_PATTERNS}}
+    <figcaption><b>Layer patterns read from each model's config, one cell per layer, bottom layer on the left.</b> Mistral 7B v0.1 slides in every layer. Gemma 2 9B alternates. Gemma 3 27B has 10 global layers out of 62. Jamba v0.1 has an attention layer at positions 4, 12, 20 and 28 (<code>attn_layer_offset: 4</code>, <code>attn_layer_period: 8</code>) and Mamba everywhere else; it also uses MoE (topic 19) in every other layer. Nemotron-H 8B's <code>hybrid_override_pattern</code> lists 24 Mamba-2 layers, 4 attention layers and 24 FFN-only layers.</figcaption>
+  </figure>
+  <ul>
+    <li><strong>Jamba</strong> (AI21, 2024) uses blocks of 8 layers with an attention-to-Mamba ratio of 1:7, "chosen according to preliminary ablations", and MoE with 16 experts (top-2) on every other layer: 52 B total, 12 B active parameters. Because only 4 of its 32 layers keep a KV cache, its paper lists a <strong>4 GB</strong> KV cache at 256K tokens, against 32 GB for Mixtral, and says it fits on a single 80 GB GPU while processing 140K-token texts. Our numbers agree: 4 layers × 4 KiB × 262,144 tokens = 4 GiB.</li>
+    <li><strong>Nemotron-H</strong> (NVIDIA, 2025) "replace[s] the majority of self-attention layers" with Mamba layers; the paper reports up to 3 times faster inference than similar-size Transformers. In the 8B model's config, only 4 of its 52 layers are attention.</li>
+  </ul>
+  <figure class="fig">
+    {{FIG_MEM}}
+    <figcaption><b>Memory per layer, for one sequence, as the context grows (BF16).</b> A full-attention layer (Mistral-shaped: 8 key/value heads of 128) grows by 4 KiB per token, reaching 512 MiB at 128K tokens. A sliding layer with W = 4,096 stops at 16 MiB. A Jamba-sized Mamba layer stays at 0.31 MiB from the first token, which is so small it sits on the axis.</figcaption>
+  </figure>
+
+  <h2><span class="no">10</span>The engineer's view: different layers, different caches</h2>
+  <p>For a serving engine, the important change is that "the KV cache" is no longer one uniform thing. In a hybrid model, each layer may need a different kind of memory:</p>
+  <table class="tbl">
+    <tr><th>Layer type</th><th>What it keeps per sequence</th><th>Size grows with</th><th>Special behaviour</th></tr>
+    <tr><td>Full attention</td><td>Keys and values of every token so far</td><td>Context length T</td><td>Can share and reuse prefixes token by token</td></tr>
+    <tr><td>Sliding window</td><td>Keys and values of the last W tokens</td><td>T up to W, then fixed</td><td>Old entries can be freed or overwritten</td></tr>
+    <tr><td>State-space (Mamba)</td><td>One fixed-size state, overwritten every token</td><td>Nothing (fixed)</td><td>Cannot be "rewound" to an earlier token</td></tr>
+  </table>
+  <ul>
+    <li><strong>Memory managers must handle mixed sizes.</strong> A paged KV cache built for one block shape per token (covered later, topics 60–62) has to be extended to hold fixed-size states and capped windows side by side.</li>
+    <li><strong>Rewinding is hard for states.</strong> With attention, going back to token 500 just means ignoring later rows. A state-space state has already blended in everything after token 500, so you need a saved snapshot instead. That matters for prefix caching and for speculative decoding, which both need to return to an earlier point (covered later; topic 67 is about caching for hybrid and state-space models).</li>
+    <li><strong>Compute shape differs too.</strong> In decode, a state-space layer does a small fixed amount of work per token, while attention reads the whole cache. In prefill, Mamba-style layers use a parallel "scan" algorithm instead of one big matmul, which needs its own kernels.</li>
+  </ul>
+  <div class="blk sage">
+    <span class="tag">In your engine</span>
+    <p><strong>GPT-2 has neither sliding windows nor state-space layers.</strong> All 12 blocks use full causal attention over at most 1,024 positions (<code>n_positions: 1024</code>, with learned position vectors in <code>wpe.weight</code> (1024, 768)). Your <code>model.safetensors</code> even contains each block's causal mask as <code>h.N.attn.bias</code>, shape (1, 1, 1024, 1024), a lower-triangular matrix of ones; current Hugging Face code rebuilds this buffer instead of loading it, so you can build the mask yourself and ignore that tensor. Your golden hidden states check full attention, and nothing in this topic changes them.</p>
+    <p>If you add sliding windows later (for Mistral 7B v0.1 or Gemma), you would:</p>
+    <ul>
+      <li>change the mask rule from "j ≤ i" to "j ≤ i and j &gt; i − W", per layer, since a model may mix sliding and full layers;</li>
+      <li>optionally store each sliding layer's keys and values in a ring of W slots at index <code>position mod W</code>. Positions must stay correct: GPT-2 adds positions at the input so this is automatic, and RoPE models (topic 14) rotate the key <em>before</em> storing it, so the slot order doesn't matter;</li>
+      <li>test it with <strong>W ≥ T</strong>: then the window covers everything and the output must match your golden file exactly.</li>
+    </ul>
+    <p>The classic bug is <strong>off by one</strong>, because implementations disagree on what a window of W means. Hugging Face's rule is <code>kv_idx &gt; q_idx - sliding_window</code>, which gives exactly W tokens including the token itself. Mistral's original reference code and the paper's wording (positions i − W to i) use j ≥ i − W, which allows W + 1. Use the rule of the implementation you compare against, and check the first row where the window is full. A state-space layer would be a separate, new layer type with its own small per-sequence state, not a change to attention.</p>
+  </div>
+
+  <h2><span class="no">11</span>Engineer's checklist</h2>
+  <div class="pair">
+    <div class="blk mint">
+      <span class="tag">Do this</span>
+      <ul>
+        <li>Read <code>sliding_window</code>, <code>layer_types</code> or <code>sliding_window_pattern</code>, and any hybrid pattern (<code>attn_layer_period</code>, <code>hybrid_override_pattern</code>) from the config before sizing memory.</li>
+        <li>Compute cache size layer by layer: full layers grow with T, sliding layers cap at W, state-space layers are a constant.</li>
+        <li>Test a new sliding-window kernel against full attention with W ≥ T, then with small W against a NumPy mask.</li>
+        <li>Remember that the "theoretical span" of W × layers is not the same as reliable long-range recall.</li>
+      </ul>
+    </div>
+    <div class="blk peach">
+      <span class="tag">Common mistakes</span>
+      <ul>
+        <li>Off-by-one windows: W + 1 tokens where your reference uses W, or the other way round.</li>
+        <li>Applying the window to every layer of a model that only uses it in some layers (Gemma 2 and 3), or to none of them.</li>
+        <li>Chopping the cache of a full-attention model to a window without keeping the first tokens (attention sinks).</li>
+        <li>Assuming a state-space layer's state can be rolled back like a KV cache.</li>
+      </ul>
+    </div>
+  </div>
+  <div class="blk sky">
+    <span class="tag">Say it in an interview</span>
+    <ul>
+      <li>"Sliding-window attention caps each layer's KV cache at W tokens and makes attention cost T × W instead of T²; information still travels about W × layers tokens through the stack, which is 131K for Mistral 7B, but only in theory."</li>
+      <li>"Modern models interleave: Gemma 3 has 5 sliding layers with a 1,024 window for every global layer, which cuts the KV cache of the 27B model at 128K from 62 GiB to about 10 GiB per sequence."</li>
+      <li>"Hybrids like Jamba and Nemotron-H replace most attention layers with Mamba layers, which keep a fixed-size state. That makes long contexts cheap, but the engine now has to manage three kinds of cache, and states can't be rewound for prefix caching or speculative decoding without snapshots."</li>
+    </ul>
+  </div>
+
+  <div class="next">
+    <a href="19-mixture-of-experts.html">← Previous<b>19 · Mixture of Experts (MoE) architecture</b></a>
+    <a href="../inference.html" style="text-align:right">Next<b>21 · Autoregressive generation loop</b></a>
+  </div>
+</div>
+<script src="../assets/site.js?v=1"></script>
+<script>{{JS}}</script>
+</body>
+</html>

@@ -1,0 +1,430 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Mixture of Experts (MoE) architecture · Inference Engineering</title>
+<script src="../assets/theme.js?v=10"></script>
+<link rel="stylesheet" href="../assets/site.css?v=4">
+<link rel="stylesheet" href="../assets/note.css?v=2">
+<style>
+  .note pre.code { font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; line-height: 1.55; background: var(--stone); border: 1px solid var(--stone-line); border-radius: 12px; padding: 14px 18px; margin: 16px 0; overflow-x: auto; }
+  .note pre.code .out { color: var(--mint-ink); }
+  .note pre.code .cm { color: var(--faint); }
+  .ctl { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin: 14px 0 0; font-size: 14px; color: var(--soft); }
+  .ctl label { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 240px; }
+  .ctl input[type=range] { flex: 1; min-width: 120px; max-width: 420px; accent-color: var(--mint-strong); }
+  .ctl .tv { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 15px; color: var(--ink); min-width: 30px; }
+  .btn { font: 13px Inter, -apple-system, sans-serif; color: var(--sky-ink); background: var(--sky); border: 1px solid var(--sky-line); border-radius: 999px; padding: 5px 14px; cursor: pointer; }
+  .btn:disabled { opacity: 0.45; cursor: default; }
+  .btn.on { color: var(--mint-ink); background: var(--mint); border-color: var(--mint-line); }
+  .stepcap { font-size: 15px; color: var(--ink); background: var(--stone); border: 1px solid var(--stone-line); border-radius: 10px; padding: 11px 15px; margin-top: 12px; min-height: 50px; }
+  .stepcap .n { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 13px; color: var(--faint); margin-right: 8px; }
+  .readout .soft { color: var(--soft); }
+  .readout .warn { color: var(--peach-ink); font-weight: 600; }
+  .fade { transition: opacity 0.35s ease; }
+  @media (prefers-reduced-motion: reduce) { .fade { transition: none; } }
+</style>
+</head>
+<body>
+<div class="page note">
+  <div class="top">
+    <span class="crumbs"><a href="../index.html">Learning Log</a><span>/</span><a href="../inference.html">Inference Engineering</a></span>
+    <button class="theme" type="button" id="theme" aria-label="Switch between light and dark mode" title="Light / dark"></button>
+  </div>
+
+  <p class="kicker">Topic 19 · The Transformer</p>
+  <h1>Mixture of Experts (MoE) architecture</h1>
+  <p class="lede">A Mixture-of-Experts model keeps many copies of the feed-forward block, called experts, and lets a small router pick a few of them for each token, so it stores a huge model but runs only a small slice of it per token.</p>
+  <p class="meta"><span><b>20 min</b></span><span>Go deeper: <a href="https://arxiv.org/abs/2401.04088" target="_blank" rel="noopener">Jiang et al. 2024, Mixtral of Experts</a></span><span><a href="https://arxiv.org/abs/2101.03961" target="_blank" rel="noopener">Fedus et al. 2021, Switch Transformers</a></span><span><a href="https://arxiv.org/abs/2412.19437" target="_blank" rel="noopener">DeepSeek-AI 2024, DeepSeek-V3 (section 2.1.2)</a></span></p>
+  <p class="meta"><span>Builds on: 2 FLOPs per parameter per token and memory-bound decode (topic 1), softmax (4), the feed-forward block (<a href="16-feed-forward-gelu-swiglu.html">16</a>), the Transformer block (<a href="17-residual-stream-transformer-block.html">17</a>), config files and weight layout (<a href="18-decoder-only-llm.html">18</a>).</span></p>
+
+  <div class="blk sky">
+    <span class="tag">In short</span>
+    <ul>
+      <li>An MoE layer replaces the one feed-forward block (FFN) of a Transformer layer with <strong>N experts</strong> (N separate FFNs) and a <strong>router</strong>: a tiny matrix that scores every expert for every token.</li>
+      <li>Each token is sent to only its <strong>top-k</strong> experts (Mixtral: 2 of 8; DeepSeek-V3: 8 of 256, plus one shared expert that every token uses). The outputs of those experts are mixed using the router's scores as weights.</li>
+      <li>This splits the model's size into two numbers: <strong>total parameters</strong>, which must all sit in GPU memory, and <strong>active parameters</strong>, which are the ones a token actually uses. Mixtral 8x7B has 46.7 B total but only 12.9 B active.</li>
+      <li>For serving, MoE is <strong>cheap in FLOPs but heavy in memory</strong>. During decode, the tokens of a batch scatter over different experts, so each expert sees only a few tokens. Routers are trained with <strong>load balancing</strong> so that no expert is swamped or left idle.</li>
+    </ul>
+  </div>
+
+  <h2><span class="no">01</span>The problem: every parameter costs work on every token</h2>
+  <p>Bigger language models generally know more and reason better. The trouble is that in an ordinary Transformer, which we call a <strong>dense</strong> model, every parameter takes part in every token. Topic 1 gave the rule of thumb: a forward pass costs about <strong>2 FLOPs per parameter per token</strong> (one multiply and one add). So if you make the model ten times bigger, every token costs ten times more compute, and every decode step has to read ten times more bytes of weights from memory.</p>
+  <p>Here is the question that MoE answers: <em>can a model hold the knowledge of a very large network but pay, per token, for only a small one?</em></p>
+  <p>To find where to save, look at where the parameters live. In topic 16 you saw that the feed-forward block holds most of them. For one layer of Mistral 7B, attention has 41.9 M parameters and the FFN has 176.2 M, so <strong>the FFN is 81% of the layer</strong>. If we can make the FFN "big but only partly used", we save most of the work. That is exactly what MoE does, and it leaves attention alone.</p>
+
+  <h2><span class="no">02</span>The idea: many experts and a router</h2>
+  <p>Take the single FFN of a layer and make N copies of it, each with its own, independently trained weights. Each copy is called an <strong>expert</strong>. In front of them sits a <strong>router</strong> (also called the <em>gate</em>): a small matrix that looks at the token's vector and gives every expert a score, a single number saying "how suitable is this expert for this token". The token is then processed by only the <strong>k</strong> experts with the highest scores, and their outputs are added together, each multiplied by a weight that comes from the scores.</p>
+  <p>An everyday picture helps here. Think of a hospital with 8 specialist doctors and a reception desk. Every patient (token) is assessed at reception (the router) and sent to the 2 most suitable doctors (top-2), whose opinions are combined. The hospital pays all 8 doctors' salaries (memory: every expert must be stored), but each patient takes up only 2 doctors' time (compute). <strong>The analogy breaks in one important way:</strong> real experts do not become specialists in human topics such as "medicine" or "law". The Mixtral authors looked for topic patterns and report that they "do not observe obvious patterns in the assignment of experts based on the topic". What they did find was syntactic regularity; for example, indentation tokens in code tend to go to the same experts. The specialities are learned during training and are rarely easy to name.</p>
+  <figure class="fig">
+    <svg viewBox="0 0 1100 470" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Left: a dense layer where every token goes through one FFN of 176 million parameters. Right: an MoE layer where a router scores 8 experts and each token goes through its top 2; their outputs are mixed with the gate weights."><defs><marker id="arl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="currentColor" class="svg-faint"/></marker></defs><text x="190.0" y="28.0" class="svg-text" font-size="17" text-anchor="middle" font-weight="600" >Dense layer</text><text x="190.0" y="50.0" class="svg-soft" font-size="13" text-anchor="middle" font-weight="400" >Mistral 7B, GPT-2: one FFN per layer</text><rect x="100.0" y="80.0" width="180.0" height="34.0" rx="6" class="c-cell" /><text x="190.0" y="102.0" class="svg-mono" font-size="13" text-anchor="middle" font-weight="400" >out (T, 4096)</text><path d="M190 176 V118" class="a-line" stroke-width="1.8" marker-end="url(#arl)" /><rect x="70.0" y="180.0" width="240.0" height="120.0" rx="10" class="c-sky" /><text x="190.0" y="222.0" class="svg-text" font-size="15" text-anchor="middle" font-weight="600" >FFN (SwiGLU)</text><text x="190.0" y="246.0" class="svg-soft" font-size="13" text-anchor="middle" font-weight="400" >176 M parameters</text><text x="190.0" y="268.0" class="svg-soft" font-size="13" text-anchor="middle" font-weight="400" >every token uses all of it</text><path d="M190 392 V304" class="a-line" stroke-width="1.8" marker-end="url(#arl)" /><rect x="100.0" y="396.0" width="180.0" height="34.0" rx="6" class="c-cell" /><text x="190.0" y="418.0" class="svg-mono" font-size="13" text-anchor="middle" font-weight="400" >x (T, 4096)</text><text x="190.0" y="456.0" class="svg-faint" font-size="12.5" text-anchor="middle" font-weight="400" >from attention + norm</text><line x1="390" y1="20" x2="390" y2="450" class="a-grid" stroke-width="1.5"/><text x="760.0" y="28.0" class="svg-text" font-size="17" text-anchor="middle" font-weight="600" >MoE layer</text><text x="760.0" y="50.0" class="svg-soft" font-size="13" text-anchor="middle" font-weight="400" >Mixtral 8x7B: 8 experts, each token uses 2</text><rect x="670.0" y="80.0" width="180.0" height="34.0" rx="6" class="c-cell" /><text x="760.0" y="102.0" class="svg-mono" font-size="13" text-anchor="middle" font-weight="400" >out (T, 4096)</text><circle cx="760" cy="156" r="20" class="c-mint"/><text x="760.0" y="162.0" class="svg-text" font-size="17" text-anchor="middle" font-weight="600" >Σ</text><path d="M760 134 V118" class="a-line" stroke-width="1.8" marker-end="url(#arl)" /><text x="790.0" y="152.0" class="svg-soft" font-size="12.5" text-anchor="start" font-weight="400" >weighted sum:</text><text x="790.0" y="169.0" class="svg-mono" font-size="12.5" text-anchor="start" font-weight="400" >g₁·E₂(x) + g₂·E₅(x)</text><rect x="470.0" y="210.0" width="62.0" height="60.0" rx="8" class="c-cell" /><text x="501.0" y="236.0" class="svg-text" font-size="14" text-anchor="middle" font-weight="600" >E0</text><text x="501.0" y="256.0" class="svg-soft" font-size="11.5" text-anchor="middle" font-weight="400" >176 M</text><rect x="544.0" y="210.0" width="62.0" height="60.0" rx="8" class="c-cell" /><text x="575.0" y="236.0" class="svg-text" font-size="14" text-anchor="middle" font-weight="600" >E1</text><text x="575.0" y="256.0" class="svg-soft" font-size="11.5" text-anchor="middle" font-weight="400" >176 M</text><rect x="618.0" y="210.0" width="62.0" height="60.0" rx="8" class="c-mint" /><text x="649.0" y="236.0" class="svg-text" font-size="14" text-anchor="middle" font-weight="600" >E2</text><text x="649.0" y="256.0" class="svg-soft" font-size="11.5" text-anchor="middle" font-weight="400" >176 M</text><rect x="692.0" y="210.0" width="62.0" height="60.0" rx="8" class="c-cell" /><text x="723.0" y="236.0" class="svg-text" font-size="14" text-anchor="middle" font-weight="600" >E3</text><text x="723.0" y="256.0" class="svg-soft" font-size="11.5" text-anchor="middle" font-weight="400" >176 M</text><rect x="766.0" y="210.0" width="62.0" height="60.0" rx="8" class="c-cell" /><text x="797.0" y="236.0" class="svg-text" font-size="14" text-anchor="middle" font-weight="600" >E4</text><text x="797.0" y="256.0" class="svg-soft" font-size="11.5" text-anchor="middle" font-weight="400" >176 M</text><rect x="840.0" y="210.0" width="62.0" height="60.0" rx="8" class="c-mint" /><text x="871.0" y="236.0" class="svg-text" font-size="14" text-anchor="middle" font-weight="600" >E5</text><text x="871.0" y="256.0" class="svg-soft" font-size="11.5" text-anchor="middle" font-weight="400" >176 M</text><rect x="914.0" y="210.0" width="62.0" height="60.0" rx="8" class="c-cell" /><text x="945.0" y="236.0" class="svg-text" font-size="14" text-anchor="middle" font-weight="600" >E6</text><text x="945.0" y="256.0" class="svg-soft" font-size="11.5" text-anchor="middle" font-weight="400" >176 M</text><rect x="988.0" y="210.0" width="62.0" height="60.0" rx="8" class="c-cell" /><text x="1019.0" y="236.0" class="svg-text" font-size="14" text-anchor="middle" font-weight="600" >E7</text><text x="1019.0" y="256.0" class="svg-soft" font-size="11.5" text-anchor="middle" font-weight="400" >176 M</text><path d="M649.0 207 L746.68 179" class="a-line" stroke-width="1.8" marker-end="url(#arl)" /><path d="M760 320 L649.0 274" class="a-line" stroke-width="1.8"/><path d="M871.0 207 L773.32 179" class="a-line" stroke-width="1.8" marker-end="url(#arl)" /><path d="M760 320 L871.0 274" class="a-line" stroke-width="1.8"/><path d="M760 320 L501.0 274" class="a-grid" stroke-width="1.2" stroke-dasharray="3 4"/><path d="M760 320 L575.0 274" class="a-grid" stroke-width="1.2" stroke-dasharray="3 4"/><path d="M760 320 L723.0 274" class="a-grid" stroke-width="1.2" stroke-dasharray="3 4"/><path d="M760 320 L797.0 274" class="a-grid" stroke-width="1.2" stroke-dasharray="3 4"/><path d="M760 320 L945.0 274" class="a-grid" stroke-width="1.2" stroke-dasharray="3 4"/><path d="M760 320 L1019.0 274" class="a-grid" stroke-width="1.2" stroke-dasharray="3 4"/><rect x="680.0" y="320.0" width="160.0" height="38.0" rx="8" class="c-butter" /><text x="760.0" y="344.0" class="svg-text" font-size="13.5" text-anchor="middle" font-weight="600" >router 4096 → 8</text><text x="668.0" y="336.0" class="svg-mono" font-size="12" text-anchor="end" font-weight="400" >logits (T, 8)</text><text x="668.0" y="353.0" class="svg-soft" font-size="12" text-anchor="end" font-weight="400" >keep top-2 per token</text><text x="852.0" y="336.0" class="svg-soft" font-size="12" text-anchor="start" font-weight="400" >stored: 8 × 176 M = 1.41 B / layer</text><text x="852.0" y="353.0" class="t-mint svg-text" font-size="12" text-anchor="start" font-weight="600" >used: 2 × 176 M = 352 M / token</text><path d="M760 392 V362" class="a-line" stroke-width="1.8" marker-end="url(#arl)" /><rect x="670.0" y="396.0" width="180.0" height="34.0" rx="6" class="c-cell" /><text x="760.0" y="418.0" class="svg-mono" font-size="13" text-anchor="middle" font-weight="400" >x (T, 4096)</text><text x="760.0" y="456.0" class="svg-faint" font-size="12.5" text-anchor="middle" font-weight="400" >solid lines: the 2 experts this token picked; dashed: skipped</text></svg>
+    <figcaption><b>Only the FFN changes.</b> On the left, a normal Transformer layer: every token goes through the one FFN. On the right, an MoE layer as in Mixtral: the router scores 8 experts, each token goes through its top 2, and their outputs are mixed. Attention, the norms and the residual connections (topic 17) are exactly the same as before. Shapes are for Mixtral 8x7B, with T tokens in the batch.</figcaption>
+  </figure>
+  <p>A few words you will see everywhere:</p>
+  <ul>
+    <li><strong>Expert</strong>: one complete FFN (in Mixtral, a SwiGLU block from topic 16 with three matrices). It has its own weights.</li>
+    <li><strong>Router</strong> or <strong>gate</strong>: a matrix of shape (d, N) that turns a token's vector into N scores, one per expert. These raw scores are the <strong>router logits</strong>.</li>
+    <li><strong>Top-k</strong>: keep only the k largest scores. The chosen experts are the token's <em>routed</em> experts for this layer.</li>
+    <li><strong>Gate weights</strong>: the k numbers, adding up to 1, that say how much each chosen expert's output counts.</li>
+    <li><strong>Sparse activation</strong>: for any one token, most of the model's weights are not used. "Sparse" means "mostly zeros": the router's weights on the unchosen experts are exactly zero.</li>
+  </ul>
+  <p>Note that routing happens <strong>per token and per layer</strong>. The token "cat" might use experts 3 and 5 in layer 0 and experts 1 and 6 in layer 1. Each layer has its own router and its own experts.</p>
+
+  <h2><span class="no">03</span>Watch a router at work</h2>
+  <figure class="fig">
+    <p class="fig-hint">Press Next (or Play) to send each token of the sentence through the router. The bars are that token's router probabilities for the 8 experts; the two tallest win.</p>
+    <div id="rt-box"></div>
+    <div class="ctl"><button class="btn" type="button" id="rt-prev">← Prev</button><button class="btn" type="button" id="rt-next">Next →</button><button class="btn" type="button" id="rt-play">Play</button><button class="btn" type="button" id="rt-reset">Reset</button></div>
+    <div class="stepcap" id="rt-cap"></div>
+    <figcaption><b>A toy router with 8 experts and top-2.</b> The token vectors and router weights here are random (seed 14), not from a trained model, so only the mechanics are real: score, softmax, keep the top 2, renormalise. Watch the counters under each expert: by the end, one expert has 5 tokens and two have none. That uneven load is the problem that section 08 is about.</figcaption>
+  </figure>
+
+  <h2><span class="no">04</span>A worked example with real numbers</h2>
+  <p>Let us route one token by hand. The model is tiny: the token vector has d = 4 numbers, there are 4 experts, and we use top-2. Each expert is a small two-layer network (4 → 8 → 4 with ReLU), so it takes 4 numbers in and gives 4 numbers out, just like a real FFN keeps the width d.</p>
+<pre class="code"><span class="k">import</span> numpy <span class="k">as</span> np
+np.<span class="f">set_printoptions</span>(precision=<span class="n">3</span>, suppress=<span class="n">True</span>, floatmode=<span class="s">"fixed"</span>)
+
+x = np.<span class="f">array</span>([<span class="n">1.0</span>, -<span class="n">0.5</span>, <span class="n">0.3</span>, <span class="n">0.8</span>])            <span class="cm"># one token, d = 4</span>
+W_router = np.<span class="f">array</span>([[<span class="n">0.5</span>, -<span class="n">0.3</span>,  <span class="n">0.9</span>,  <span class="n">0.1</span>],   <span class="cm"># shape (d, experts) = (4, 4)</span>
+                     [<span class="n">0.2</span>,  <span class="n">0.6</span>, -<span class="n">0.4</span>,  <span class="n">0.3</span>],
+                     [<span class="n">0.0</span>,  <span class="n">0.1</span>,  <span class="n">0.5</span>, -<span class="n">0.8</span>],
+                     [<span class="n">0.4</span>, -<span class="n">0.2</span>,  <span class="n">0.6</span>,  <span class="n">0.2</span>]])
+
+rng = np.random.<span class="f">default_rng</span>(<span class="n">0</span>)                  <span class="cm"># 4 tiny experts: 4 -&gt; 8 -&gt; 4</span>
+W1 = rng.<span class="f">standard_normal</span>((<span class="n">4</span>, <span class="n">4</span>, <span class="n">8</span>)) * <span class="n">0.5</span>
+W2 = rng.<span class="f">standard_normal</span>((<span class="n">4</span>, <span class="n">8</span>, <span class="n">4</span>)) * <span class="n">0.5</span>
+<span class="k">def</span> <span class="f">expert</span>(i, v):
+    <span class="k">return</span> np.<span class="f">maximum</span>(v @ W1[i], <span class="n">0</span>) @ W2[i]
+
+logits = x @ W_router                           <span class="cm"># 1. one score per expert</span>
+probs = np.<span class="f">exp</span>(logits - logits.<span class="f">max</span>())
+probs /= probs.<span class="f">sum</span>()                            <span class="cm"># 2. softmax</span>
+top2 = np.<span class="f">argsort</span>(-probs)[:<span class="n">2</span>]                   <span class="cm"># 3. the two best experts</span>
+gates = probs[top2] / probs[top2].<span class="f">sum</span>()         <span class="cm"># 4. renormalise to sum to 1</span>
+y = <span class="f">sum</span>(g * <span class="f">expert</span>(e, x) <span class="k">for</span> g, e <span class="k">in</span> <span class="f">zip</span>(gates, top2))   <span class="cm"># 5-6. weighted sum</span>
+
+<span class="f">print</span>(<span class="s">"router logits:"</span>, logits)
+<span class="f">print</span>(<span class="s">"softmax:      "</span>, probs)
+<span class="f">print</span>(<span class="s">"top-2 experts:"</span>, top2, <span class="s">" gate weights:"</span>, gates)
+<span class="k">for</span> e <span class="k">in</span> top2:
+    <span class="f">print</span>(<span class="s">f"expert {e} out: "</span>, <span class="f">expert</span>(e, x))
+<span class="f">print</span>(<span class="s">"MoE output:   "</span>, y)
+kept = logits[top2]                             <span class="cm"># Mixtral paper's order: top-k, then softmax</span>
+<span class="f">print</span>(<span class="s">"check:        "</span>, np.<span class="f">exp</span>(kept) / np.<span class="f">exp</span>(kept).<span class="f">sum</span>())
+
+<span class="out">router logits: [ 0.720 -0.730  1.730 -0.130]</span>
+<span class="out">softmax:       [0.227 0.053 0.623 0.097]</span>
+<span class="out">top-2 experts: [2 0]  gate weights: [0.733 0.267]</span>
+<span class="out">expert 2 out:  [ 0.098 -1.002 -0.381 -0.108]</span>
+<span class="out">expert 0 out:  [-0.232  0.145 -1.112 -0.733]</span>
+<span class="out">MoE output:    [ 0.010 -0.696 -0.576 -0.275]</span>
+<span class="out">check:         [0.733 0.267]</span></pre>
+  <p>Now go through it one step at a time and say what each step means.</p>
+  <ol>
+    <li><strong>Router logits.</strong> The token vector is multiplied by the router matrix: <code>x @ W_router</code> gives one score per expert, <code>[0.72, −0.73, 1.73, −0.13]</code>. For example, the score of expert 2 is 1.0 × 0.9 + (−0.5) × (−0.4) + 0.3 × 0.5 + 0.8 × 0.6 = 0.9 + 0.2 + 0.15 + 0.48 = <strong>1.73</strong>. It is just a dot product (topic 1), one per expert.</li>
+    <li><strong>Softmax.</strong> The scores become probabilities that add up to 1 (topic 4): <code>[0.227, 0.053, 0.623, 0.097]</code>. Expert 2 is the clear favourite and expert 0 is second.</li>
+    <li><strong>Top-2.</strong> Keep the two largest: experts <strong>2 and 0</strong>. Experts 1 and 3 are not run at all for this token. This is where the compute is saved.</li>
+    <li><strong>Renormalise.</strong> The two kept probabilities, 0.623 and 0.227, add up to only 0.850, so divide each by 0.850 to get gate weights that add up to 1: <strong>0.733 and 0.267</strong>.</li>
+    <li><strong>Run the chosen experts.</strong> Expert 2 outputs <code>[0.098, −1.002, −0.381, −0.108]</code> and expert 0 outputs <code>[−0.232, 0.145, −1.112, −0.733]</code>.</li>
+    <li><strong>Weighted sum.</strong> The layer's output is 0.733 × (expert 2's output) + 0.267 × (expert 0's output). For the first number: 0.733 × 0.098 + 0.267 × (−0.232) = 0.072 − 0.062 = <strong>0.010</strong>. The full output is <code>[0.010, −0.696, −0.576, −0.275]</code>, which has the same width (4) as the input, so it can be added to the residual stream exactly like a normal FFN's output.</li>
+  </ol>
+  <div class="blk butter">
+    <span class="tag">Two orders, same answer</span>
+    <p>The Mixtral paper writes the gate as <code>Softmax(TopK(x · W_g))</code>: first keep the top-k <em>logits</em>, then softmax over just those. Hugging Face's Mixtral code does softmax over all experts first, then top-k, then divides by the sum. The last line of the code above checks that both orders give the same <strong>0.733 / 0.267</strong>, and they always will, because softmax only cares about differences between the kept scores. Not every model renormalises, though, and not every model uses softmax: always check the config (DeepSeek-V3's has <code>scoring_func: sigmoid</code>, <code>norm_topk_prob: true</code> and a <code>routed_scaling_factor</code> of 2.5).</p>
+  </div>
+
+  <h2><span class="no">05</span>The general rule, with real shapes</h2>
+  <div class="formula"><span>y = Σ<sub>i ∈ top-k</sub> g<sub>i</sub> · E<sub>i</sub>(x)</span><span class="say">g = renormalised softmax(x · W<sub>router</sub>) over the top-k experts</span></div>
+  <p>In words: <strong>x</strong> is one token's vector coming out of the attention half of the layer (after the norm); <strong>W<sub>router</sub></strong> is the router matrix, with one column per expert; <strong>E<sub>i</sub>(x)</strong> is what expert number i outputs for this token; <strong>g<sub>i</sub></strong> is that expert's gate weight; and the sum runs over only the k chosen experts. Every other expert contributes exactly zero and is never computed.</p>
+  <p>Here is the whole MoE layer for Mixtral 8x7B, with T tokens in the batch (d = 4,096, 8 experts, top-2, each expert a SwiGLU FFN of width 14,336):</p>
+  <table class="tbl">
+    <tr><th>Step</th><th>What happens</th><th>Shape</th></tr>
+    <tr><td>Input</td><td>The tokens' vectors after attention and the norm</td><td class="mono">(T, 4096)</td></tr>
+    <tr><td>Router logits</td><td>x @ W<sub>router</sub>, stored as <code>gate.weight</code> (8, 4096)</td><td class="mono">(T, 8)</td></tr>
+    <tr><td>Top-2 and gates</td><td>Two expert numbers and two weights per token</td><td class="mono">(T, 2) and (T, 2)</td></tr>
+    <tr><td>Group by expert</td><td>For expert e, collect the rows of the tokens that picked e</td><td class="mono">(T<sub>e</sub>, 4096), with ΣT<sub>e</sub> = 2T</td></tr>
+    <tr><td>Run each expert</td><td>SwiGLU: <code>w1</code>, <code>w3</code> (14336, 4096) up, <code>w2</code> (4096, 14336) down</td><td class="mono">(T<sub>e</sub>, 14336) → (T<sub>e</sub>, 4096)</td></tr>
+    <tr><td>Scatter back</td><td>Multiply each result by its gate weight and add it to its token's row</td><td class="mono">(T, 4096)</td></tr>
+  </table>
+  <p>The two middle steps are where MoE code differs from dense code. A dense FFN is one big matrix multiplication over all T rows. An MoE layer must first <strong>sort tokens into groups</strong>, one group per expert (T<sub>e</sub> is the number of tokens that picked expert e), run 8 smaller multiplications, and then put the results back in the right rows. Hugging Face's reference code does this with a plain loop over the experts; fast engines use special "grouped" kernels that run all the groups at once (covered later).</p>
+  <p>The router itself is tiny: 4,096 × 8 = 32,768 parameters per layer, against 176 M for each expert. It costs almost nothing to run.</p>
+
+  <h2><span class="no">06</span>Total parameters versus active parameters</h2>
+  <p>An MoE model has two sizes, and you must always ask which one somebody means.</p>
+  <ul>
+    <li><strong>Total parameters</strong> are everything stored in the checkpoint: shared parts (embeddings, attention, norms, routers) plus <em>all</em> experts. This decides <strong>memory</strong>.</li>
+    <li><strong>Active parameters</strong> are what one token actually uses: shared parts plus only k experts per layer. This decides <strong>compute</strong> (about 2 FLOPs per active parameter per token).</li>
+  </ul>
+  <p>The name "8x7B" misleads many people into thinking Mixtral has 56 B parameters. It has 46.7 B, because only the FFNs are copied 8 times; attention and the embeddings exist once. Mixtral has exactly the shape of Mistral 7B (same width, layers and attention), with its one FFN per layer replaced by 8 experts. So the total is Mistral 7B's 7.24 B plus 7 extra FFNs in each of 32 layers: 7.24 B + 7 × 32 × 176.2 M = <strong>46.70 B</strong>. That matches the checkpoint exactly: its index file lists 93,405,585,408 bytes, which at 2 bytes per BF16 number is 46,702,792,704 parameters.</p>
+  <figure class="fig">
+    <p class="fig-hint">Drag the two sliders. The model keeps Mixtral's shape (32 layers, width 4,096, each expert 176.2 M parameters per layer); only the number of experts and k change.</p>
+    <div id="ex-box"></div>
+    <div class="ctl"><label>Experts N <input type="range" id="ex-n" min="1" max="32" step="1" value="8" aria-label="Number of experts"><span class="tv" id="ex-nv">8</span></label><label>Top-k <input type="range" id="ex-k" min="1" max="8" step="1" value="2" aria-label="Experts used per token"><span class="tv" id="ex-kv">2</span></label></div>
+    <div class="readout" id="ex-out"></div>
+    <figcaption><b>Memory follows N; compute follows k.</b> Adding experts makes the model store more but leaves the cost per token unchanged. Raising k makes each token pay for more experts. At N = 1 you get dense Mistral 7B; at N = 8, k = 2 you get Mixtral 8x7B; at k = N, every expert runs and the "sparse" model costs as much as a dense one of the same size.</figcaption>
+  </figure>
+  <table class="tbl">
+    <tr><th>Model</th><th>Experts per MoE layer</th><th class="num">Used per token</th><th class="num">Total</th><th class="num">Active</th><th>Source</th></tr>
+    <tr><td>Mixtral 8x7B</td><td>8 routed (SwiGLU, 14,336 wide), in all 32 layers</td><td class="num">2</td><td class="num">46.7 B</td><td class="num">12.9 B</td><td>HF config and index; paper says "47B" and "13B active"</td></tr>
+    <tr><td>DeepSeek-V3</td><td>256 small routed (2,048 wide) + 1 shared, in 58 of 61 layers</td><td class="num">8 + 1 shared</td><td class="num">671 B</td><td class="num">37 B</td><td>Paper abstract; HF config</td></tr>
+    <tr><td>Jamba v0.1</td><td>16 routed, in every other layer (topic <a href="20-sliding-window-hybrid-attention.html">20</a>)</td><td class="num">2</td><td class="num">52 B</td><td class="num">12 B</td><td>Paper; HF config</td></tr>
+  </table>
+  <p>DeepSeek-V3 shows two later refinements. First, it uses <strong>many small experts</strong> (256 experts, each only 2,048 wide) and picks 8 of them, which gives the router many more combinations to choose from. Second, it has a <strong>shared expert</strong>: one extra expert that every token always uses, meant to hold common knowledge so the routed experts don't all have to learn it again. Counting from its config, the experts make up about 98% of its 671 B parameters, and each token touches only 9 of the 257 experts in each MoE layer.</p>
+
+  <h2><span class="no">07</span>What this means for serving</h2>
+  <p>Now the engineer's question: what does an MoE model cost to run? The short answer is that the two halves of the cost come apart.</p>
+  <figure class="fig">
+    <svg viewBox="0 0 1100 456" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Horizontal bars of parameters stored versus parameters used per token. Mistral 7B: 7.2 and 7.2. Mixtral: 46.7 and 12.9. Llama 3.1 70B: 70.6 and 70.6. DeepSeek-V3: 671 and 37 billion."><rect x="230.0" y="18.0" width="16.0" height="16.0" rx="3" class="c-sky" /><text x="254.0" y="31.0" class="svg-text" font-size="13" text-anchor="start" font-weight="400" >stored: must sit in GPU memory (total)</text><rect x="560.0" y="18.0" width="16.0" height="16.0" rx="3" class="c-mint" /><text x="584.0" y="31.0" class="svg-text" font-size="13" text-anchor="start" font-weight="400" >used per token: sets the compute (active)</text><line x1="230.0" y1="62" x2="230.0" y2="406" class="a-grid"/><text x="230.0" y="426.0" class="svg-faint" font-size="12" text-anchor="middle" font-weight="400" >0</text><line x1="340.0" y1="62" x2="340.0" y2="406" class="a-grid"/><text x="340.0" y="426.0" class="svg-faint" font-size="12" text-anchor="middle" font-weight="400" >100</text><line x1="450.0" y1="62" x2="450.0" y2="406" class="a-grid"/><text x="450.0" y="426.0" class="svg-faint" font-size="12" text-anchor="middle" font-weight="400" >200</text><line x1="560.0" y1="62" x2="560.0" y2="406" class="a-grid"/><text x="560.0" y="426.0" class="svg-faint" font-size="12" text-anchor="middle" font-weight="400" >300</text><line x1="670.0" y1="62" x2="670.0" y2="406" class="a-grid"/><text x="670.0" y="426.0" class="svg-faint" font-size="12" text-anchor="middle" font-weight="400" >400</text><line x1="780.0" y1="62" x2="780.0" y2="406" class="a-grid"/><text x="780.0" y="426.0" class="svg-faint" font-size="12" text-anchor="middle" font-weight="400" >500</text><line x1="890.0" y1="62" x2="890.0" y2="406" class="a-grid"/><text x="890.0" y="426.0" class="svg-faint" font-size="12" text-anchor="middle" font-weight="400" >600</text><line x1="1000.0" y1="62" x2="1000.0" y2="406" class="a-grid"/><text x="1000.0" y="426.0" class="svg-faint" font-size="12" text-anchor="middle" font-weight="400" >700</text><text x="615.0" y="448.0" class="svg-soft" font-size="12.5" text-anchor="middle" font-weight="400" >billions of parameters</text><text x="214.0" y="92.0" class="svg-text" font-size="14.5" text-anchor="end" font-weight="600" >Mistral 7B</text><text x="214.0" y="112.0" class="svg-soft" font-size="12.5" text-anchor="end" font-weight="400" >dense</text><rect x="230.0" y="76.0" width="8.0" height="24.0" rx="3" class="c-sky" /><text x="246.0" y="93.0" class="svg-mono" font-size="12.5" text-anchor="start" font-weight="400" >7.2 B</text><rect x="230.0" y="106.0" width="8.0" height="24.0" rx="3" class="c-mint" /><text x="246.0" y="123.0" class="svg-mono" font-size="12.5" text-anchor="start" font-weight="400" >7.2 B</text><text x="214.0" y="176.0" class="svg-text" font-size="14.5" text-anchor="end" font-weight="600" >Mixtral 8x7B</text><text x="214.0" y="196.0" class="svg-soft" font-size="12.5" text-anchor="end" font-weight="400" >MoE, 2 of 8</text><rect x="230.0" y="160.0" width="51.4" height="24.0" rx="3" class="c-sky" /><text x="289.4" y="177.0" class="svg-mono" font-size="12.5" text-anchor="start" font-weight="400" >46.7 B</text><rect x="230.0" y="190.0" width="14.2" height="24.0" rx="3" class="c-mint" /><text x="252.2" y="207.0" class="svg-mono" font-size="12.5" text-anchor="start" font-weight="400" >12.9 B  (28% of stored)</text><text x="214.0" y="260.0" class="svg-text" font-size="14.5" text-anchor="end" font-weight="600" >Llama 3.1 70B</text><text x="214.0" y="280.0" class="svg-soft" font-size="12.5" text-anchor="end" font-weight="400" >dense</text><rect x="230.0" y="244.0" width="77.6" height="24.0" rx="3" class="c-sky" /><text x="315.6" y="261.0" class="svg-mono" font-size="12.5" text-anchor="start" font-weight="400" >70.6 B</text><rect x="230.0" y="274.0" width="77.6" height="24.0" rx="3" class="c-mint" /><text x="315.6" y="291.0" class="svg-mono" font-size="12.5" text-anchor="start" font-weight="400" >70.6 B</text><text x="214.0" y="344.0" class="svg-text" font-size="14.5" text-anchor="end" font-weight="600" >DeepSeek-V3</text><text x="214.0" y="364.0" class="svg-soft" font-size="12.5" text-anchor="end" font-weight="400" >MoE, 8 of 256 + 1</text><rect x="230.0" y="328.0" width="738.1" height="24.0" rx="3" class="c-sky" /><text x="976.1" y="345.0" class="svg-mono" font-size="12.5" text-anchor="start" font-weight="400" >671 B</text><rect x="230.0" y="358.0" width="40.7" height="24.0" rx="3" class="c-mint" /><text x="278.7" y="375.0" class="svg-mono" font-size="12.5" text-anchor="start" font-weight="400" >37.0 B  (6% of stored)</text></svg>
+    <figcaption><b>Stored versus used, in billions of parameters.</b> A dense model stores and uses the same amount. An MoE model stores far more than it uses per token. Mixtral needs memory for 46.7 B parameters (93.4 GB in BF16, more than one 80 GB GPU holds) but computes like a 13 B model. DeepSeek-V3 must hold 671 B parameters, which is about 671 GB even in its native 8-bit FP8 format, more than eight 80 GB GPUs hold together, yet each token costs about as much compute as a 37 B dense model.</figcaption>
+  </figure>
+  <p>So <strong>MoE is cheap in FLOPs but heavy in memory</strong>. You buy GPUs for the total and get the speed of the active part. That is a good deal when you have plenty of memory, and a bad one when memory is the scarce resource.</p>
+  <h3>The decode problem: the batch gets split up</h3>
+  <p>Recall from topic 1 that decode is <strong>memory-bound</strong>: at each step, the GPU must read the weights from memory, and reading takes longer than the maths. Batching helps a dense model because one read of a weight matrix serves every token in the batch. With 16 tokens in the batch, each weight byte that is read does 16 tokens' worth of work.</p>
+  <p>MoE breaks this. The 16 tokens each pick their own 2 experts, so they scatter. Each expert now receives only a few tokens, but the GPU still has to read that expert's whole weight matrix to serve them. Try it:</p>
+  <figure class="fig">
+    <p class="fig-hint">Drag the batch size. Each dot is one token, placed in the two experts it picked. Press "New batch" to draw a different random batch.</p>
+    <div id="bt-box"></div>
+    <div class="ctl"><label>Tokens in the batch <input type="range" id="bt-b" min="1" max="64" step="1" value="4" aria-label="Batch size"><span class="tv" id="bt-bv">4</span></label><button class="btn" type="button" id="bt-new">New batch</button></div>
+    <div class="readout" id="bt-out"></div>
+    <figcaption><b>One Mixtral MoE layer at one decode step.</b> Assumes every token picks 2 different experts uniformly at random, which is what a well-balanced router aims for; real traffic is lumpier. The "on average" numbers use the exact formula: an expert is skipped by one token with probability 21/28 = 0.75, so the expected number of experts used is 8 × (1 − 0.75<sup>B</sup>). Bytes are BF16 weights for all 32 layers.</figcaption>
+  </figure>
+  <p>Read the numbers from left to right. With one token, decode reads only the active 12.9 B parameters (25.8 GB), which is great. By 16 tokens, nearly all 8 experts are needed in every layer, so the step reads almost the <strong>whole 93 GB</strong> of weights, just like a dense 47 B model, while each expert does the work of only about 4 tokens. A dense model with batch 16 would have each weight serve all 16. In other words, <strong>an MoE model needs a much bigger batch before its weights are used efficiently.</strong> That is why large MoE deployments gather huge batches and spread the experts over many GPUs, so that each GPU holds a few experts and receives many tokens for them. This is called <strong>expert parallelism</strong> and gets its own topic later (topic 95).</p>
+  <div class="blk mint">
+    <span class="tag">Engineer's view</span>
+    <ul>
+      <li><strong>Memory:</strong> plan for the total. Mixtral 8x7B in BF16 is 93.4 GB of weights before any KV cache, so it needs at least two 80 GB GPUs or quantization.</li>
+      <li><strong>Compute:</strong> plan for the active. Prefill (the prompt, many tokens at once) is compute-bound, and there MoE shines: 2 × 12.9 B ≈ 26 GFLOPs per token instead of 93 for a dense 46.7 B model.</li>
+      <li><strong>Decode:</strong> at small batches you read only the active experts; at medium batches you read almost everything but feed each expert few tokens. Throughput per GPU depends on getting enough tokens per expert.</li>
+      <li><strong>Shapes change every step:</strong> how many tokens each expert gets depends on the router, so it changes from step to step. Kernels and memory planning must cope with uneven, unpredictable group sizes.</li>
+    </ul>
+  </div>
+
+  <h2><span class="no">08</span>Load balancing: keeping every expert busy</h2>
+  <p>Here is the problem. At the start of training the router is random. Whichever experts happen to get more tokens early also get more training, become a bit better, and so the router sends them even more tokens. Left alone, the router can <strong>collapse</strong> onto a few favourite experts while the rest sit unused. That wastes the parameters (the idle experts learn nothing) and, at serving time, overloads whichever GPU holds the popular experts while others wait.</p>
+  <figure class="fig">
+    <svg viewBox="0 0 1100 300" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Two bar charts of the share of tokens per expert. Collapsed: expert 0 gets 100 percent, the rest 0; balance loss 2.8. Balanced: each expert gets 25 percent; balance loss 1.0."><text x="275.0" y="30.0" class="svg-text" font-size="16" text-anchor="middle" font-weight="600" >Collapsed router</text><line x1="80.0" y1="230" x2="470.0" y2="230" class="a-line"/><rect x="90.0" y="70.0" width="70.0" height="160.0" rx="4" class="c-peach" /><text x="125.0" y="62.0" class="svg-mono" font-size="12.5" text-anchor="middle" font-weight="400" >100%</text><text x="125.0" y="250.0" class="svg-soft" font-size="12.5" text-anchor="middle" font-weight="400" >expert 0</text><text x="225.0" y="222.0" class="svg-mono" font-size="12.5" text-anchor="middle" font-weight="400" >0%</text><text x="225.0" y="250.0" class="svg-soft" font-size="12.5" text-anchor="middle" font-weight="400" >expert 1</text><text x="325.0" y="222.0" class="svg-mono" font-size="12.5" text-anchor="middle" font-weight="400" >0%</text><text x="325.0" y="250.0" class="svg-soft" font-size="12.5" text-anchor="middle" font-weight="400" >expert 2</text><text x="425.0" y="222.0" class="svg-mono" font-size="12.5" text-anchor="middle" font-weight="400" >0%</text><text x="425.0" y="250.0" class="svg-soft" font-size="12.5" text-anchor="middle" font-weight="400" >expert 3</text><text x="275.0" y="282.0" class="svg-mono" font-size="14" text-anchor="middle" font-weight="600" >N · Σ fᵢ · Pᵢ = 2.8</text><text x="825.0" y="30.0" class="svg-text" font-size="16" text-anchor="middle" font-weight="600" >Balanced router</text><line x1="630.0" y1="230" x2="1020.0" y2="230" class="a-line"/><rect x="640.0" y="190.0" width="70.0" height="40.0" rx="4" class="c-mint" /><text x="675.0" y="182.0" class="svg-mono" font-size="12.5" text-anchor="middle" font-weight="400" >25%</text><text x="675.0" y="250.0" class="svg-soft" font-size="12.5" text-anchor="middle" font-weight="400" >expert 0</text><rect x="740.0" y="190.0" width="70.0" height="40.0" rx="4" class="c-mint" /><text x="775.0" y="182.0" class="svg-mono" font-size="12.5" text-anchor="middle" font-weight="400" >25%</text><text x="775.0" y="250.0" class="svg-soft" font-size="12.5" text-anchor="middle" font-weight="400" >expert 1</text><rect x="840.0" y="190.0" width="70.0" height="40.0" rx="4" class="c-mint" /><text x="875.0" y="182.0" class="svg-mono" font-size="12.5" text-anchor="middle" font-weight="400" >25%</text><text x="875.0" y="250.0" class="svg-soft" font-size="12.5" text-anchor="middle" font-weight="400" >expert 2</text><rect x="940.0" y="190.0" width="70.0" height="40.0" rx="4" class="c-mint" /><text x="975.0" y="182.0" class="svg-mono" font-size="12.5" text-anchor="middle" font-weight="400" >25%</text><text x="975.0" y="250.0" class="svg-soft" font-size="12.5" text-anchor="middle" font-weight="400" >expert 3</text><text x="825.0" y="282.0" class="svg-mono" font-size="14" text-anchor="middle" font-weight="600" >N · Σ fᵢ · Pᵢ = 1.0</text><line x1="550" y1="20" x2="550" y2="290" class="a-grid" stroke-width="1.5"/></svg>
+    <figcaption><b>Share of tokens per expert, collapsed versus balanced (4 experts).</b> The left case is the one in the numbers below: expert 0 gets every token. A balanced router gives each expert about a quarter. The auxiliary loss is 2.8 times higher on the left, so training pushes away from it.</figcaption>
+  </figure>
+  <p>There are two main fixes.</p>
+  <ul>
+    <li><strong>An auxiliary loss</strong> (Switch Transformer; Hugging Face's Mixtral training code has one too). Next to the normal "predict the next token" loss, training adds a small penalty that grows when the load is uneven: α · N · Σ<sub>i</sub> f<sub>i</sub> · P<sub>i</sub>. In words: for each expert i, f<sub>i</sub> is the fraction of tokens actually sent to it and P<sub>i</sub> is the average router probability it received; multiply them, add over the experts, and scale by the number of experts N and a small weight α. With 4 experts, a perfectly balanced router (every f and P equal to 0.25) gives N · Σ f · P = <strong>1.0</strong>. A collapsed router that sends every token to expert 0 with average probabilities (0.7, 0.1, 0.1, 0.1) gives <strong>2.8</strong>. Switch Transformer used α = 0.01, and Mixtral's config lists <code>router_aux_loss_coef: 0.02</code> (the Mixtral paper itself does not say how its router was balanced).</li>
+    <li><strong>A bias on each expert</strong> (DeepSeek-V3's "auxiliary-loss-free" balancing). Each expert gets a bias number that is added to its score <em>only when choosing</em> the top-k; the gate weights still come from the original scores. After each training step, the bias of an overloaded expert is lowered a little and the bias of an underloaded one is raised, so traffic drifts towards the quiet experts without adding a second goal to the loss. (DeepSeek-V3 also keeps a very small balance loss per sequence.)</li>
+  </ul>
+  <p>Older MoE systems also used an <strong>expert capacity</strong>: a fixed maximum number of tokens per expert per batch. In Switch Transformer, tokens beyond the capacity are <em>dropped</em>: they skip the FFN and pass through on the residual connection unchanged. DeepSeek-V3 says it drops no tokens in training or inference. Inference engines generally do not drop tokens, because dropping changes the model's output.</p>
+  <p>Balancing is learned during training, but at inference the traffic is whatever users send. A batch full of, say, code or one language can still crowd a few experts. Handling hot experts across many GPUs (for example by replicating them) belongs to the expert-parallelism topics later (95 and 96).</p>
+
+  <h2><span class="no">09</span>In your engine</h2>
+  <div class="blk sage">
+    <span class="tag">In your engine</span>
+    <p><strong>GPT-2 is a dense model: it has no experts and no router.</strong> Every one of its 12 blocks has exactly one MLP, and every token goes through it. In your <code>model.safetensors</code>, block N's MLP is <code>h.N.mlp.c_fc.weight</code> (768, 3072) with <code>h.N.mlp.c_fc.bias</code> (3072), then GELU, then <code>h.N.mlp.c_proj.weight</code> (3072, 768) with <code>h.N.mlp.c_proj.bias</code> (768). GPT-2 stores these as (in, out). Your golden hidden states after each block already check this MLP; nothing about MoE changes them.</p>
+    <p>To run a Mixtral-style MoE later, the engine would need to add:</p>
+    <ul>
+      <li>a <strong>router matmul</strong> per layer: <code>model.layers.N.block_sparse_moe.gate.weight</code> is (8, 4096), stored as (out, in), which is the opposite orientation to GPT-2's (in, out), so transpose it or swap the multiplication order;</li>
+      <li>a <strong>top-k and renormalise</strong> step per token, keeping the expert numbers and gate weights;</li>
+      <li>a <strong>group, run, scatter</strong> loop: for each expert, gather the rows of the tokens that chose it, run its SwiGLU (<code>experts.E.w1</code> and <code>w3</code> are (14336, 4096), <code>w2</code> is (4096, 14336)), multiply by the gate weight, and add the result back into the right rows;</li>
+      <li>a loader that keeps <strong>all</strong> experts in memory, even though each token uses two.</li>
+    </ul>
+    <p>The classic bugs: adding an expert's output to the wrong token's row after grouping (everything still runs, the text just gets worse), forgetting or wrongly applying the renormalisation, and starting the sum from the input instead of from zero (the residual connection already adds the input once).</p>
+  </div>
+
+  <h2><span class="no">10</span>Engineer's checklist</h2>
+  <div class="pair">
+    <div class="blk mint">
+      <span class="tag">Do this</span>
+      <ul>
+        <li>Read the config for <code>num_local_experts</code> / <code>n_routed_experts</code>, <code>num_experts_per_tok</code>, shared experts, which layers are MoE (DeepSeek-V3's <code>first_k_dense_replace: 3</code> keeps the first 3 dense), and whether top-k weights are renormalised.</li>
+        <li>Size memory from the total parameters, and estimate prefill compute from the active parameters.</li>
+        <li>For decode, think in tokens per expert, not just tokens per batch.</li>
+        <li>Watch expert load in production: the per-expert token counts tell you about hot spots.</li>
+      </ul>
+    </div>
+    <div class="blk peach">
+      <span class="tag">Common mistakes</span>
+      <ul>
+        <li>Reading "8x7B" as 56 B parameters. It is 46.7 B, because only the FFNs are copied.</li>
+        <li>Quoting only the active count when planning GPUs. A "37 B active" model still needs memory for 671 B.</li>
+        <li>Expecting decode to be 3.6 times cheaper than dense just because active is 3.6 times smaller than total. At realistic batch sizes, nearly all experts are read anyway.</li>
+        <li>Believing each expert is a human-readable topic specialist. Measured routing does not show that.</li>
+      </ul>
+    </div>
+  </div>
+  <div class="blk sky">
+    <span class="tag">Say it in an interview</span>
+    <ul>
+      <li>"MoE replaces the FFN with N experts and a router that picks the top-k per token, so the parameter count splits into total, which sets memory, and active, which sets FLOPs. Mixtral is 46.7 B total and 12.9 B active."</li>
+      <li>"At decode, the batch scatters over experts. By batch 16, Mixtral reads nearly all its weights each step while each expert handles about 4 tokens, so MoE needs larger batches, and usually expert parallelism, to be efficient."</li>
+      <li>"Routers collapse without load balancing. Switch Transformer uses an auxiliary loss; DeepSeek-V3 adjusts a per-expert bias that affects only which experts are selected."</li>
+    </ul>
+  </div>
+
+  <div class="next">
+    <a href="18-decoder-only-llm.html">← Previous<b>18 · Decoder-only LLM architecture</b></a>
+    <a href="20-sliding-window-hybrid-attention.html" style="text-align:right">Next<b>20 · Sliding-window and hybrid attention</b></a>
+  </div>
+</div>
+<script src="../assets/site.js?v=1"></script>
+<script>
+(function () {
+  const TOK = ["The", "cat", "sat", "on", "the", "mat", "because", "it"], D = [{"p": [0.001, 0.002, 0.0, 0.945, 0.003, 0.001, 0.001, 0.047], "top": [3, 7], "g": [0.95, 0.05]}, {"p": [0.872, 0.001, 0.023, 0.094, 0.001, 0.003, 0.005, 0.002], "top": [0, 3], "g": [0.9, 0.1]}, {"p": [0.052, 0.023, 0.019, 0.789, 0.02, 0.051, 0.03, 0.017], "top": [3, 0], "g": [0.94, 0.06]}, {"p": [0.062, 0.007, 0.0, 0.818, 0.003, 0.013, 0.037, 0.06], "top": [3, 0], "g": [0.93, 0.07]}, {"p": [0.037, 0.219, 0.098, 0.012, 0.063, 0.368, 0.155, 0.049], "top": [5, 1], "g": [0.63, 0.37]}, {"p": [0.013, 0.016, 0.001, 0.55, 0.058, 0.003, 0.012, 0.348], "top": [3, 7], "g": [0.61, 0.39]}, {"p": [0.06, 0.155, 0.195, 0.002, 0.146, 0.2, 0.19, 0.052], "top": [5, 2], "g": [0.51, 0.49]}, {"p": [0.199, 0.078, 0.313, 0.024, 0.007, 0.277, 0.084, 0.018], "top": [2, 5], "g": [0.53, 0.47]}], CAP = ["Eight tokens are waiting. Each will be scored against all 8 experts, and only its top 2 will run. Press Next.", "“The”: the router's softmax gives expert 3 the most (0.94) and expert 7 the second most (0.05). Keep those two and renormalise: gate weights 0.95 and 0.05. The other 6 experts do no work for this token.", "“cat”: the router's softmax gives expert 0 the most (0.87) and expert 3 the second most (0.09). Keep those two and renormalise: gate weights 0.90 and 0.10. The other 6 experts do no work for this token.", "“sat”: the router's softmax gives expert 3 the most (0.79) and expert 0 the second most (0.05). Keep those two and renormalise: gate weights 0.94 and 0.06. The other 6 experts do no work for this token.", "“on”: the router's softmax gives expert 3 the most (0.82) and expert 0 the second most (0.06). Keep those two and renormalise: gate weights 0.93 and 0.07. The other 6 experts do no work for this token.", "“the”: the router's softmax gives expert 5 the most (0.37) and expert 1 the second most (0.22). Keep those two and renormalise: gate weights 0.63 and 0.37. The other 6 experts do no work for this token.", "“mat”: the router's softmax gives expert 3 the most (0.55) and expert 7 the second most (0.35). Keep those two and renormalise: gate weights 0.61 and 0.39. The other 6 experts do no work for this token.", "“because”: the router's softmax gives expert 5 the most (0.20) and expert 2 the second most (0.20). Keep those two and renormalise: gate weights 0.51 and 0.49. The other 6 experts do no work for this token.", "“it”: the router's softmax gives expert 2 the most (0.31) and expert 5 the second most (0.28). Keep those two and renormalise: gate weights 0.53 and 0.47. The other 6 experts do no work for this token.", "Done: 8 tokens × 2 = 16 expert jobs. A perfectly even split would give each expert 2, but expert 3 got 5 and experts 4 and 6 got none. Trained routers are pushed towards even loads (section 08)."];
+  const box = document.getElementById('rt-box'), cap = document.getElementById('rt-cap');
+  const bp = document.getElementById('rt-prev'), bn = document.getElementById('rt-next');
+  const bplay = document.getElementById('rt-play'), brs = document.getElementById('rt-reset');
+  const N = TOK.length, LAST = N + 1;
+  let step = 0, timer = null;
+  const tw = 110, tg = 12, tx0 = (1100 - (N * tw + (N - 1) * tg)) / 2;
+  const ew = 96, eg = 24, ex0 = (1100 - (8 * ew + 7 * eg)) / 2;
+  const base = 290, ph = 170;
+  function t(x, y, s, cls, size, anchor, w) {
+    return '<text x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" class="' + (cls || 'svg-text') + '" font-size="' + (size || 14) +
+      '" text-anchor="' + (anchor || 'middle') + '" font-weight="' + (w || 400) + '">' + s + '</text>';
+  }
+  function r(x, y, w, h, cls, rx) {
+    return '<rect x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + w.toFixed(1) + '" height="' + h.toFixed(1) + '" rx="' + (rx || 4) + '" class="' + cls + '"/>';
+  }
+  function render() {
+    const cur = (step >= 1 && step <= N) ? step - 1 : -1;
+    const load = [0, 0, 0, 0, 0, 0, 0, 0];
+    for (let i = 0; i < Math.min(step, N); i++) D[i].top.forEach(e => load[e]++);
+    let s = '<svg viewBox="0 0 1100 400" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Router step-through: tokens on top, the current token\'s router probabilities as bars, experts with token counts below.">';
+    TOK.forEach((w, i) => {
+      const x = tx0 + i * (tw + tg);
+      const cls = i === cur ? 'c-mint' : (i < Math.min(step, N) ? 'c-sky' : 'c-cell');
+      s += r(x, 22, tw, 36, cls, 6) + t(x + tw / 2, 45, w, 'svg-mono', 14, 'middle', i === cur ? 600 : 400);
+    });
+    s += t(16, 102, cur >= 0 ? 'router probabilities for “' + TOK[cur] + '”' : (step === LAST ? 'final load per expert' : 'router probabilities appear here'), 'svg-faint', 12.5, 'start');
+    s += '<line x1="' + (ex0 - 10) + '" y1="' + base + '" x2="' + (ex0 + 8 * ew + 7 * eg + 10) + '" y2="' + base + '" class="a-line"/>';
+    for (let e = 0; e < 8; e++) {
+      const x = ex0 + e * (ew + eg), cxe = x + ew / 2;
+      const chosen = cur >= 0 && D[cur].top.indexOf(e) >= 0;
+      if (cur >= 0) {
+        const p = D[cur].p[e], h = Math.max(p * ph, 1.5);
+        s += r(x + 18, base - h, ew - 36, h, chosen ? 'c-mint fade' : 'c-sky fade', 3);
+        s += t(cxe, base - h - 8, p.toFixed(2), 'svg-mono', 12.5, 'middle', chosen ? 600 : 400);
+        if (chosen) {
+          const tx = tx0 + cur * (tw + tg) + tw / 2;
+          s += '<path d="M' + tx.toFixed(1) + ' 60 L' + cxe.toFixed(1) + ' ' + (base - h - 24).toFixed(1) + '" class="a-line" stroke-dasharray="4 4"/>';
+        }
+      }
+      if (step === LAST) {
+        const h = load[e] / 5 * 120;
+        if (load[e]) s += r(x + 18, base - h, ew - 36, h, load[e] > 2 ? 'c-peach fade' : 'c-mint fade', 3);
+        s += t(cxe, base - h - 8, load[e] + (load[e] === 1 ? ' token' : ' tokens'), 'svg-mono', 12.5, 'middle', 600);
+      }
+      s += r(x, 306, ew, 50, chosen ? 'c-mint' : 'c-cell', 8);
+      s += t(cxe, chosen ? 327 : 336, 'expert ' + e, 'svg-text', 13.5, 'middle', 600);
+      if (chosen) s += t(cxe, 346, 'gate ' + D[cur].g[D[cur].top.indexOf(e)].toFixed(2), 't-mint svg-text', 12.5, 'middle', 600);
+      s += t(cxe, 378, load[e] + (load[e] === 1 ? ' token so far' : ' tokens so far'), load[e] ? 'svg-soft' : 'svg-faint', 12, 'middle');
+    }
+    s += '</svg>';
+    box.innerHTML = s;
+    cap.innerHTML = '<span class="n">step ' + step + ' / ' + LAST + '</span>' + CAP[step];
+    bp.disabled = step === 0; bn.disabled = step === LAST;
+  }
+  function stop() { if (timer) { clearInterval(timer); timer = null; } bplay.textContent = 'Play'; bplay.classList.remove('on'); }
+  bp.addEventListener('click', () => { stop(); if (step > 0) { step--; render(); } });
+  bn.addEventListener('click', () => { stop(); if (step < LAST) { step++; render(); } });
+  brs.addEventListener('click', () => { stop(); step = 0; render(); });
+  bplay.addEventListener('click', () => {
+    if (timer) { stop(); return; }
+    if (step === LAST) step = 0;
+    bplay.textContent = 'Pause'; bplay.classList.add('on');
+    step++; render();
+    timer = setInterval(() => { if (step >= LAST) { stop(); return; } step++; render(); }, 2200);
+  });
+  render();
+})();
+
+(function () {
+  const D = 4096, L = 32, ATTN = 41943040, EXPERT = 176160768, NORMS = 8192, EMB = 262148096;
+  const sn = document.getElementById('ex-n'), sk = document.getElementById('ex-k');
+  const nv = document.getElementById('ex-nv'), kv = document.getElementById('ex-kv');
+  const box = document.getElementById('ex-box'), out = document.getElementById('ex-out');
+  function sizes(n, k) {
+    const router = n > 1 ? D * n : 0;
+    return [L * (ATTN + n * EXPERT + router + NORMS) + EMB, L * (ATTN + k * EXPERT + router + NORMS) + EMB];
+  }
+  const MAXT = sizes(32, 1)[0];
+  const B = v => (v / 1e9).toFixed(2) + ' B';
+  function draw() {
+    const n = +sn.value;
+    sk.max = Math.min(n, 16);
+    if (+sk.value > n) sk.value = n;
+    const k = +sk.value;
+    nv.textContent = n; kv.textContent = k;
+    const [tot, act] = sizes(n, k);
+    let s = '<svg viewBox="0 0 1100 214" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Expert squares, with the ones a token uses highlighted, and bars for stored versus used parameters.">';
+    s += '<text x="16" y="30" class="svg-soft" font-size="12.5">experts in each layer</text>';
+    s += '<text x="16" y="47" class="svg-faint" font-size="12">(green: used by one token)</text>';
+    for (let e = 0; e < n; e++) {
+      const x = 230 + (e % 32) * 24, y = 14 + Math.floor(e / 32) * 24;
+      s += '<rect x="' + x + '" y="' + y + '" width="18" height="18" rx="3" class="' + (e < k ? 'c-mint' : 'c-cell') + '"/>';
+    }
+    const X0 = 230, WID = 760, sc = WID / MAXT;
+    const bars = [['stored (total)', tot, 'c-sky', 92], ['used per token (active)', act, 'c-mint', 146]];
+    bars.forEach(([lab, v, cls, y]) => {
+      s += '<text x="' + (X0 - 14) + '" y="' + (y + 19) + '" class="svg-text" font-size="14" text-anchor="end" font-weight="600">' + lab + '</text>';
+      s += '<rect x="' + X0 + '" y="' + y + '" width="' + Math.max(v * sc, 2).toFixed(1) + '" height="28" rx="3" class="' + cls + ' fade"/>';
+      s += '<text x="' + (X0 + v * sc + 8).toFixed(1) + '" y="' + (y + 19) + '" class="svg-mono" font-size="13">' + B(v) + '</text>';
+    });
+    s += '<text x="' + X0 + '" y="200" class="svg-faint" font-size="12">bar scale: up to 32 experts (' + (MAXT / 1e9).toFixed(0) + ' B)</text>';
+    s += '</svg>';
+    box.innerHTML = s;
+    let note = '';
+    if (n === 1) note = 'N = 1: one FFN per layer. This is dense <b>Mistral 7B</b>.';
+    else if (n === 8 && k === 2) note = 'N = 8, k = 2: this is exactly <b>Mixtral 8x7B</b>.';
+    else if (k === n) note = '<span class="warn">k = N: every expert runs for every token, so this costs as much as a dense model of the same size.</span>';
+    else note = 'Each token uses ' + k + ' of ' + n + ' experts per layer.';
+    out.innerHTML = 'total <b>' + B(tot) + '</b> → ' + (tot * 2 / 1e9).toFixed(1) + ' GB in BF16 &nbsp;·&nbsp; active <b>' + B(act) +
+      '</b> → about ' + (2 * act / 1e9).toFixed(1) + ' GFLOPs per token &nbsp;·&nbsp; active / total = ' + (act / tot * 100).toFixed(0) + '%<br><span class="soft">' + note + '</span>';
+  }
+  sn.addEventListener('input', draw); sk.addEventListener('input', draw);
+  draw();
+})();
+
+(function () {
+  const SHARED_B = 3211272192, SLOT_B = 11274289152, ACT = 12879925248, Q = 0.75;
+  const sb = document.getElementById('bt-b'), bv = document.getElementById('bt-bv');
+  const box = document.getElementById('bt-box'), out = document.getElementById('bt-out');
+  let seed = 1;
+  function rng(a) { return function () { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+  function draw() {
+    const B = +sb.value; bv.textContent = B;
+    const rnd = rng(seed * 7919 + 13);
+    const per = [[], [], [], [], [], [], [], []];
+    for (let i = 0; i < B; i++) {
+      const a = Math.floor(rnd() * 8); let b = Math.floor(rnd() * 7); if (b >= a) b++;
+      per[a].push(i); per[b].push(i);
+    }
+    const used = per.filter(x => x.length).length;
+    const expUsed = 8 * (1 - Math.pow(Q, B));
+    const ew = 120, eg = 12, x0 = (1100 - (8 * ew + 7 * eg)) / 2;
+    let s = '<svg viewBox="0 0 1100 250" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Eight expert boxes with dots for the tokens routed to each.">';
+    for (let e = 0; e < 8; e++) {
+      const x = x0 + e * (ew + eg), n = per[e].length;
+      s += '<rect x="' + x + '" y="20" width="' + ew + '" height="180" rx="10" class="' + (n ? 'c-mint' : 'c-cell') + '"/>';
+      s += '<text x="' + (x + ew / 2) + '" y="42" class="svg-text" font-size="14" text-anchor="middle" font-weight="600">expert ' + e + '</text>';
+      if (!n) s += '<text x="' + (x + ew / 2) + '" y="120" class="svg-faint" font-size="13" text-anchor="middle">idle</text>';
+      per[e].forEach((tok, j) => {
+        const cx = x + 18 + (j % 7) * 14, cy = 62 + Math.floor(j / 7) * 14;
+        s += '<circle cx="' + cx + '" cy="' + cy + '" r="5" class="c-sky"/>';
+      });
+      s += '<text x="' + (x + ew / 2) + '" y="226" class="svg-mono" font-size="13" text-anchor="middle">' + n + (n === 1 ? ' token' : ' tokens') + '</text>';
+    }
+    s += '</svg>';
+    box.innerHTML = s;
+    const gb = v => (v / 1e9).toFixed(1) + ' GB';
+    const readDraw = SHARED_B + used * SLOT_B, readAvg = SHARED_B + expUsed * SLOT_B, all = SHARED_B + 8 * SLOT_B;
+    out.innerHTML = 'this batch: <b>' + used + ' of 8</b> experts used, ' + (used ? (2 * B / used).toFixed(1) : '0') + ' tokens per used expert &nbsp;·&nbsp; on average: ' +
+      expUsed.toFixed(2) + ' experts, ' + (2 * B / expUsed).toFixed(1) + ' tokens each<br>' +
+      'weights read this step: <b>' + gb(readDraw) + '</b> (average ' + gb(readAvg) + ', all weights ' + gb(all) + ') &nbsp;·&nbsp; compute: ' + B + ' × ' +
+      (2 * ACT / 1e9).toFixed(1) + ' = ' + (B * 2 * ACT / 1e9).toFixed(0) + ' GFLOPs' +
+      '<br><span class="soft">for comparison, a dense 46.7 B model reads all ' + gb(all) + ' every step, but uses every weight for every token in the batch</span>';
+  }
+  sb.addEventListener('input', draw);
+  document.getElementById('bt-new').addEventListener('click', () => { seed++; draw(); });
+  draw();
+})();
+</script>
+</body>
+</html>

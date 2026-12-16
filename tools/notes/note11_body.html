@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Multi-head attention · Inference Engineering</title>
+<script src="../assets/theme.js?v=10"></script>
+<link rel="stylesheet" href="../assets/site.css?v=4">
+<link rel="stylesheet" href="../assets/note.css?v=2">
+<style>
+  .note pre.code { font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; line-height: 1.55; background: var(--stone); border: 1px solid var(--stone-line); border-radius: 12px; padding: 14px 18px; margin: 16px 0; overflow-x: auto; }
+  .note pre.code .out { color: var(--mint-ink); }
+  .note pre.code .cm { color: var(--faint); }
+  .ctl { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 12px 0 0; font-size: 14px; color: var(--soft); }
+  .pill { font: 13px Inter, -apple-system, sans-serif; color: var(--sky-ink); background: var(--sky); border: 1px solid var(--sky-line); border-radius: 999px; padding: 5px 14px; cursor: pointer; }
+  .pill.on { color: var(--peach-ink); background: var(--peach); border-color: var(--peach-line); font-weight: 600; }
+  .pill:disabled { opacity: 0.45; cursor: default; }
+  .count { font-size: 13px; color: var(--faint); margin-left: 6px; }
+  .cap { font-size: 15px; line-height: 1.55; background: var(--stone); border: 1px solid var(--stone-line); border-radius: 10px; padding: 12px 16px; margin-top: 12px; min-height: 76px; }
+  .cap b { color: var(--mint-ink); font-weight: 600; }
+  .ctl input[type=range] { flex: 1; max-width: 520px; accent-color: var(--mint-strong); }
+  .ctl .tv { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 15px; color: var(--ink); min-width: 32px; }
+  @media (prefers-reduced-motion: no-preference) {
+    #sm-svg .sm-cell { transition: transform 0.6s ease; }
+    #sm-svg rect { transition: fill-opacity 0.4s ease; }
+  }
+</style>
+</head>
+<body>
+<div class="page note">
+  <div class="top">
+    <span class="crumbs"><a href="../index.html">Learning Log</a><span>/</span><a href="../inference.html">Inference Engineering</a></span>
+    <button class="theme" type="button" id="theme" aria-label="Switch between light and dark mode" title="Light / dark"></button>
+  </div>
+
+  <p class="kicker">Topic 11 · The Transformer</p>
+  <h1>Multi-head attention</h1>
+  <p class="lede">Instead of one big attention, a transformer runs several small ones side by side, so that each token can look for several different things at once, and it costs no more than the single big one.</p>
+  <p class="meta"><span><b>20 min</b></span><span>Go deeper: <a href="https://arxiv.org/abs/1706.03762" target="_blank" rel="noopener">Vaswani et al. 2017, Attention Is All You Need (section 3.2.2)</a></span><span><a href="https://jalammar.github.io/illustrated-transformer/" target="_blank" rel="noopener">Jay Alammar, The Illustrated Transformer</a></span><span><a href="https://github.com/huggingface/transformers/blob/v4.57.1/src/transformers/models/gpt2/modeling_gpt2.py" target="_blank" rel="noopener">Hugging Face, modeling_gpt2.py</a></span></p>
+  <p class="meta"><span>Builds on: reshape and transpose (topic 2), self-attention with queries, keys and values (topic 10).</span></p>
+
+  <div class="blk sky">
+    <span class="tag">In short</span>
+    <ul>
+      <li>One attention gives each token <strong>one set of weights that adds up to 1</strong>, so it cannot fully attend to two different tokens at the same time. Several heads can.</li>
+      <li>GPT-2 cuts its width of 768 into <strong>12 heads of 64</strong>. Each head runs ordinary attention (topic 10) on its own 64 columns, and the head outputs are glued back together and mixed by one more matrix, <code>c_proj</code>.</li>
+      <li>The split is just <strong>reshape (T, 768) → (T, 12, 64), then transpose → (12, T, 64)</strong>, and the merge is the same in reverse. A reshape without the transpose gives the right shapes and wrong numbers.</li>
+      <li>Twelve heads of 64 use <strong>the same parameters and the same matmul FLOPs</strong> as one head of 768. What changes is the scaling (÷ 8 instead of ÷ 27.7) and the number of T × T score tables (12 instead of 1).</li>
+      <li>GPT-2 makes all queries, keys and values with <strong>one matrix</strong>, <code>c_attn</code> of shape (768, 2304), whose columns are q, then k, then v.</li>
+    </ul>
+  </div>
+
+  <h2><span class="no">01</span>The problem: one attention can only look one way</h2>
+  <p>Go back to the token “it” from topic 10, in “the dog ran because it was scared”. To understand “it”, the model wants at least two things: <strong>which noun “it” refers to</strong> (the dog) and <strong>what happened</strong> (it ran). Those answers live in two different tokens.</p>
+  <p>A single attention gives “it” one row of weights, and those weights must add up to 1 (that is what softmax does, topic 4). If “it” puts 0.85 on “dog”, there is only 0.15 left for everything else. It cannot put 0.85 on “dog” <em>and</em> 0.85 on “ran”. One attention is like having one pair of eyes: you can look at one place, or look at two places with half your attention each, but you cannot stare at both.</p>
+  <p>The fix is to run <strong>several attentions in parallel</strong>, called <strong>heads</strong>. Each head has its own query, key and value matrices, so each one can learn to look for something different, and each gets its own full set of weights that adds up to 1.</p>
+  <p>Let's see it with numbers. We keep head 1 from topic 10 (“which noun?”) and add a second head that asks “which word is the action?”. In head 2, nouns and pronouns ask for an action (their query is [1, 0] or [2, 0]), action words advertise themselves (the key of “ran” is [2, 0]), and the value hands over the action signal. Then, for comparison, we build <strong>one</strong> head with the same number of parameters by stacking both heads' matrices side by side, so it has 4-number queries, keys and values.</p>
+  <figure class="fig">
+    {{FIG_PATTERNS}}
+    <figcaption><b>Two heads, two different patterns.</b> Head 1 sends “it” to “dog” with {{H1_DOG}}. Head 2 sends it to “ran” with {{H2_RAN}}. The single head, which has exactly the same weights inside, has to share one softmax between both questions, so it ends up with {{S_DOG}} on each and gets both answers at half strength.</figcaption>
+  </figure>
+  {{TABLE_OUTPUTS}}
+  <p>The highlighted row is what multi-head attention produces for “it”: {{OC}}. It carries a strong “animal” signal from dog (0.849, in head 1's first slot) and a strong “action” signal from ran (0.824, in head 2's first slot). The single head gives {{OS}}: both signals at roughly half strength, blurred together. Nothing about the parameters changed; only the way the work is split did.</p>
+  <p>In real models, researchers who inspect trained heads find exactly this kind of specialisation. Some heads mostly look at the previous token, some at punctuation, and some follow grammatical links such as a verb to its object (<a href="https://arxiv.org/abs/1906.04341" target="_blank" rel="noopener">Clark et al. 2019</a>, on BERT). GPT-2 small has 12 heads in each of its 12 layers, so 144 heads in total, and nobody tells any of them what to look for: they learn it during training.</p>
+
+  <h2><span class="no">02</span>The idea: cut the width into slices</h2>
+  <p>Here is the trick that makes multiple heads cheap. We don't add extra machinery for each head. We take the queries, keys and values that a single big attention would make, each 768 numbers wide in GPT-2, and <strong>cut them into 12 slices of 64</strong>. Slice 0 (columns 0 to 63) belongs to head 0, slice 1 (columns 64 to 127) to head 1, and so on.</p>
+  <p>Each head then runs the same attention you learned in topic 10, but only on its own 64 columns. Head 3 compares the 64-number queries in its slice with the 64-number keys in its slice, and mixes the 64-number values in its slice. Each head produces a (T, 64) output, one 64-number row per token.</p>
+  <p>Finally, the 12 outputs are put side by side again, which gives (T, 768), and multiplied by one more learned matrix, the <strong>output projection</strong>. In GPT-2 this is called <code>c_proj</code>.</p>
+  <div class="formula"><span>headₕ = softmax( Qₕ · Kₕᵀ / √hd ) · Vₕ</span><span class="say">h = 0 … H−1; Qₕ is columns h·hd to h·hd + hd − 1 of Q</span></div>
+  <div class="formula"><span>MHA(x) = concat(head₀, …, head₁₁) · W_o + b_o</span><span class="say">concat glues the outputs side by side; W_o is c_proj, shape (768, 768)</span></div>
+  <p>Read the symbols as: H is the number of heads (12), hd is the head size (64, which is 768 ÷ 12), Qₕ, Kₕ and Vₕ are head h's slices, and W_o, b_o are the output projection's weight and bias.</p>
+  <div class="blk butter">
+    <span class="tag">Always remember</span>
+    <p>The heads <strong>never talk to each other</strong> inside attention. Head 3 never sees head 5's numbers. The only place where their results are combined is the output projection, <code>c_proj</code>, after the concatenation. That is why it exists: without it, each 64-column slice of the output would only ever contain one head's findings.</p>
+  </div>
+
+  <h2><span class="no">03</span>How the split and merge really work: reshape and transpose</h2>
+  <p>Cutting columns into slices could be done with a loop over heads, but engines do it with two cheap operations from topic 2, so that all heads run in one batched matrix multiply. The step-through below uses a tiny case so you can follow every number: 3 tokens, a width of 8, and 2 heads of 4. The colour of each cell says which token it belongs to.</p>
+  <figure class="fig">
+    <p class="fig-hint">Step through with Prev and Next and watch the cells move. Then press “Show the bug” to see what happens when the transpose is left out.</p>
+    {{FIG_SPLIT}}
+    <div class="ctl"><button class="pill" type="button" id="sm-prev">← Prev</button><button class="pill" type="button" id="sm-next">Next →</button><span class="count" id="sm-count"></span><button class="pill" type="button" id="sm-bug" style="margin-left:auto">Show the bug: reshape without transpose</button></div>
+    <div class="cap" id="sm-cap" aria-live="polite"></div>
+    <figcaption><b>Split, attend, merge.</b> Reshape only changes how the same numbers are read. Transpose actually changes the order, so that each head's numbers for all tokens sit together. Merging does both again, in reverse. In the correct version every head's rows keep a single colour: each row is one token.</figcaption>
+  </figure>
+  <p>Why is the transpose needed? A reshape never moves numbers; it only changes how the same list of numbers in memory is read (topic 2). In memory, x is stored row by row: all 768 numbers of token 0, then all 768 of token 1, and so on. Reshaping to (T, 12, 64) is fine, because it still reads one token at a time and just cuts each token into 12 pieces. But reshaping straight to (12, T, 64) reads the first T × 64 numbers as head 0, and those are <strong>the first numbers in memory, which belong to the first few tokens</strong> (only part of token 0 when T is 12 or less, about the first 85 tokens when T is 1,024), not head 0's slice of every token. The transpose is what gathers “head 0's slice of every token” together.</p>
+  <p>Here is the whole thing in NumPy with GPT-2's real sizes and random weights, written two ways: with reshape and transpose, and with a plain loop over heads that slices 64 columns at a time. They agree. The buggy version runs too, and its shapes are perfect.</p>
+<pre class="code">import numpy as np
+rng = np.random.default_rng(0)
+T, d, H = 5, 768, 12
+hd = d // H                                         # 64
+x = rng.standard_normal((T, d))
+W_attn = rng.standard_normal((d, 3 * d)) * 0.02     # like c_attn.weight, (in, out)
+W_proj = rng.standard_normal((d, d)) * 0.02         # like c_proj.weight
+
+def softmax(s):
+    w = np.exp(s - s.max(-1, keepdims=True))
+    return w / w.sum(-1, keepdims=True)
+
+def mha(x, bug=False):
+    q, k, v = np.split(x @ W_attn, 3, axis=-1)      # (T, 768) each, in the order q, k, v
+    if bug:
+        heads = lambda m: m.reshape(H, T, hd)                       # wrong
+    else:
+        heads = lambda m: m.reshape(T, H, hd).transpose(1, 0, 2)    # (H, T, hd)
+    q, k, v = heads(q), heads(k), heads(v)
+    w = softmax(q @ k.transpose(0, 2, 1) / np.sqrt(hd))             # (H, T, T)
+    o = w @ v                                                       # (H, T, hd)
+    o = o.reshape(T, d) if bug else o.transpose(1, 0, 2).reshape(T, d)
+    return o @ W_proj                                               # (T, 768)
+
+# the same thing, one head at a time, with plain column slices
+def one_head_at_a_time(x):
+    q, k, v = np.split(x @ W_attn, 3, axis=-1)
+    outs = []
+    for h in range(H):
+        c = slice(h * hd, (h + 1) * hd)                             # this head's 64 columns
+        w = softmax(q[:, c] @ k[:, c].T / np.sqrt(hd))              # (T, T)
+        outs.append(w @ v[:, c])                                    # (T, 64)
+    return np.concatenate(outs, axis=-1) @ W_proj                   # (T, 768)
+
+good, bad = mha(x), mha(x, bug=True)
+print(good.shape, bad.shape)
+print(np.allclose(good, one_head_at_a_time(x)))
+print(np.abs(good).max().round(3), np.abs(good - bad).max().round(3))
+
+<span class="out">(5, 768) (5, 768)
+True
+0.472 0.658</span></pre>
+  <p>The last line is the warning. The largest correct output is 0.472, and the buggy version is off by as much as 0.658: the error is bigger than the signal, and nothing complained. As an extra check, the correct version (with the causal mask of topic 12 added) matches Hugging Face's own <code>GPT2Attention</code> on random weights to within 0.000004.</p>
+
+  <h2><span class="no">04</span>GPT-2's c_attn: queries, keys and values in one matrix</h2>
+  <p>Topic 10 described three weight matrices, Wq, Wk and Wv. GPT-2 does not store them separately. It stores one matrix, <code>c_attn</code>, that makes all three at once, because <strong>one big matrix multiply is faster than three small ones</strong>: the input is read once and the hardware gets one large, efficient job. The 2304 output columns are 3 × 768.</p>
+  <figure class="fig">
+    {{FIG_CATTN}}
+    <figcaption><b>Where every head's numbers live.</b> The first 768 columns of the result are the queries, the next 768 the keys, and the last 768 the values. Inside each part, head h owns columns 64·h to 64·h + 63. The bias is laid out the same way.</figcaption>
+  </figure>
+  <p>This order is not a guess. Hugging Face's GPT-2 code does <code>self.c_attn(hidden_states).split(self.split_size, dim=2)</code>, where <code>split_size</code> is 768 and dim 2 is the last axis of a (B, T, 2304) tensor, and it names the three pieces query, key and value, in that order. Each piece is then reshaped to (B, T, 12, 64) and transposed to (B, 12, T, 64), exactly as in section 03 with a batch axis in front.</p>
+  <p>Other models store things differently, so always read the checkpoint. Llama keeps <code>q_proj</code>, <code>k_proj</code> and <code>v_proj</code> as separate tensors in PyTorch's (out, in) layout, and engines such as vLLM glue them into one <code>qkv_proj</code> matrix when they load the weights, for the same speed reason.</p>
+
+  <h2><span class="no">05</span>The whole picture, shape by shape</h2>
+  <figure class="fig">
+    {{FIG_FLOW}}
+    <figcaption><b>Multi-head attention in GPT-2, for one sequence of T tokens.</b> Only two steps do real maths with weights: <code>c_attn</code> at the start and <code>c_proj</code> at the end. The reshapes and transposes in between only rearrange numbers, and the middle is topic 10's attention, run 12 times in parallel. With a batch of B sequences, put B in front of every shape.</figcaption>
+  </figure>
+  <div class="blk sage">
+    <span class="tag">In your engine</span>
+    <ul>
+      <li>Layer i's attention uses four tensors from <code>model.safetensors</code>: <code>h.i.attn.c_attn.weight</code> (768, 2304), <code>h.i.attn.c_attn.bias</code> (2304), <code>h.i.attn.c_proj.weight</code> (768, 768) and <code>h.i.attn.c_proj.bias</code> (768). Both weights are stored as (in, out), so the maths is <code>x · W + b</code> with no transpose.</li>
+      <li>Split the (T, 2304) result along the last axis into q, k and v of 768 columns each, <strong>in that order</strong>. Head h uses columns 64·h to 64·h + 63 of each part. Divide the scores by 8, softmax each row, mix the values, and put the 12 head outputs back side by side <strong>in head order 0 to 11</strong> before <code>c_proj</code>.</li>
+      <li>If you lay heads out as (12, T, 64), you need the transpose on the way in and on the way out. If your code instead slices 64 columns per head in a loop, as in the NumPy check above, there is no transpose to forget; that is a perfectly good first version.</li>
+      <li>The attention output alone is not in your golden file. <code>hidden.1</code> checks the whole first block (topic 17), so a split or merge bug shows up there as a large mismatch in every position, often from the very first token.</li>
+    </ul>
+  </div>
+
+  <h2><span class="no">06</span>What multiple heads cost: nothing extra, almost</h2>
+  <p>It feels as if 12 heads should cost 12 times as much as one. They don't, because each head is 12 times narrower. Count both ways for one GPT-2 layer:</p>
+  <table class="tbl">
+    <tr><th></th><th>One head of 768</th><th>12 heads of 64 (GPT-2)</th></tr>
+    <tr><td>Parameters (c_attn + c_proj, with biases)</td><td class="mono">2,362,368</td><td class="mono">2,362,368</td></tr>
+    <tr><td>FLOPs for the projections at T = 1,024</td><td class="mono">4.83 G</td><td class="mono">4.83 G</td></tr>
+    <tr><td>FLOPs for scores and mixing at T = 1,024</td><td class="mono">2 × 2 × 1,024² × 768 = 3.22 G</td><td class="mono">12 × 2 × 2 × 1,024² × 64 = 3.22 G</td></tr>
+    <tr><td>Scaling factor</td><td class="mono">1 / √768 ≈ 1 / 27.7</td><td class="mono">1 / √64 = 1 / 8</td></tr>
+    <tr class="hl"><td>T × T score tables</td><td class="mono">1 (4 MiB in FP32)</td><td class="mono">12 (48 MiB in FP32)</td></tr>
+    <tr><td>Different attention patterns per token</td><td class="mono">1</td><td class="mono">12</td></tr>
+  </table>
+  <p>The projections are the same matrices either way, so the parameters and their FLOPs cannot change. For the scores, one head computes dot products of length 768, while 12 heads compute 12 times as many dot products, each of length 64, which is the same total. What does grow is the number of score tables and the softmax work on them: one table per head. That is one more reason why fast attention kernels avoid storing the tables at all. Across GPT-2's 12 layers, attention holds 28,348,416 parameters, about 23% of the model's 124,439,808.</p>
+  <figure class="fig">
+    <p class="fig-hint">Drag the slider to choose how many heads to cut GPT-2's width of 768 into. Every option divides 768 evenly.</p>
+    {{FIG_HEADS}}
+    <div class="ctl"><span>heads</span><input type="range" id="hc-slider" min="0" max="11" step="1" value="6" aria-label="Number of heads"><span class="tv" id="hc-val">12</span></div>
+    <div class="readout" id="hc-readout"></div>
+    <figcaption><b>The trade-off the model designer makes.</b> More heads means more separate patterns, but each head gets fewer numbers to compare and carry. Parameters and matmul FLOPs stay put; only the head size, the scaling factor and the number of score tables change. GPT-2 chose 12 heads of 64; Llama 3 8B uses heads of 128.</figcaption>
+  </figure>
+  <p>One more variation is worth a sentence now. Some models give every query head its own query but let <strong>groups of heads share the same keys and values</strong>. Llama 3 8B has 32 query heads but only 8 key/value heads, so its <code>k_proj</code> and <code>v_proj</code> produce 1,024 numbers per token instead of 4,096. This is called grouped-query attention, and it exists to shrink the KV cache; it gets its own topic later (topic 25).</p>
+
+  <h2><span class="no">07</span>Engineer's checklist</h2>
+  <div class="pair">
+    <div class="blk mint">
+      <span class="tag">Do this</span>
+      <ul>
+        <li>Check that the width divides evenly by the head count (768 = 12 × 64) and compute hd from the config instead of hard-coding it.</li>
+        <li>Split c_attn's output in the order q, k, v, along the last axis.</li>
+        <li>Either reshape and transpose on the way in and on the way out, or loop over heads with column slices. Test one against the other.</li>
+        <li>Scale by 1/√hd (1/8 for GPT-2), never by 1/√d.</li>
+        <li>Apply <code>c_proj</code> with its bias after concatenating the heads in order.</li>
+      </ul>
+    </div>
+    <div class="blk peach">
+      <span class="tag">Common mistakes</span>
+      <ul>
+        <li>Reshaping (T, 768) straight to (12, T, 64), or (12, T, 64) straight back to (T, 768), without the transpose. The shapes are all correct and the output is garbage.</li>
+        <li>Splitting c_attn in the wrong order, or splitting by heads first (taking columns 0 to 191 as head 0's q, k and v).</li>
+        <li>Forgetting <code>c_proj</code>, or its bias. The output then has the right shape but the heads' results are never mixed.</li>
+        <li>Assuming 12 heads cost 12 times as much. They cost the same in parameters and matmul FLOPs; only the number of score tables grows.</li>
+      </ul>
+    </div>
+  </div>
+  <div class="blk sky">
+    <span class="tag">Say it in an interview</span>
+    <ul>
+      <li>“Multi-head attention splits d_model into H heads of size d over H, runs scaled dot-product attention independently per head, concatenates, and applies an output projection. Each head gets its own softmax, so a token can attend strongly to several positions at once.”</li>
+      <li>“It costs the same parameters and matmul FLOPs as single-head attention of the same width. The split is a reshape to (B, T, H, hd) and a transpose to (B, H, T, hd), and forgetting the transpose is a classic silent bug.”</li>
+      <li>“GPT-2 fuses Q, K and V into one c_attn projection of 768 by 2304, split q, k, v along the last axis. Llama stores them separately, and engines like vLLM fuse them at load time.”</li>
+    </ul>
+  </div>
+
+  <div class="next">
+    <a href="10-self-attention.html">← Previous<b>10 · Self-attention (Q, K, V)</b></a>
+    <a href="12-causal-masking.html" style="text-align:right">Next<b>12 · Causal masking</b></a>
+  </div>
+</div>
+<script src="../assets/site.js?v=1"></script>
+<script>{{SPLIT_JS}}</script>
+<script>{{HEADS_JS}}</script>
+</body>
+</html>

@@ -1,0 +1,417 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>LayerNorm and RMSNorm · Inference Engineering</title>
+<script src="../assets/theme.js?v=10"></script>
+<link rel="stylesheet" href="../assets/site.css?v=4">
+<link rel="stylesheet" href="../assets/note.css?v=2">
+<style>
+  .note pre.code { font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; line-height: 1.55; background: var(--stone); border: 1px solid var(--stone-line); border-radius: 12px; padding: 16px 20px; margin: 18px 0; overflow-x: auto; }
+  .note pre.code code { background: none; border: none; padding: 0; font-size: inherit; }
+  .note pre.out { border-color: var(--mint-line); background: var(--mint); }
+  .wctl { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin: 12px 0 0; font-size: 14px; color: var(--soft); }
+  .wctl .grp { display: flex; gap: 6px; flex-wrap: wrap; }
+  .wctl button { font: 500 14px Inter, -apple-system, sans-serif; color: var(--ink); background: var(--cell); border: 1px solid var(--cell-line); border-radius: 8px; padding: 6px 12px; cursor: pointer; }
+  .wctl button:hover:not(:disabled) { border-color: var(--sky-strong); }
+  .wctl button:disabled { opacity: 0.4; cursor: default; }
+  .wctl .stepno { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 13px; color: var(--faint); }
+  .wcap { font-size: 15px; color: var(--ink); background: var(--stone); border: 1px solid var(--stone-line); border-radius: 10px; padding: 12px 16px; margin-top: 12px; min-height: 52px; }
+  .l-butter { stroke: var(--butter-strong); }
+  .d-sky { fill: var(--sky-strong); } .d-mint { fill: var(--mint-strong); } .d-peach { fill: var(--peach-strong); } .d-butter { fill: var(--butter-strong); }
+  .hw { stroke: var(--mint-strong); stroke-width: 5; fill: none; stroke-linecap: round; opacity: 0.55; }
+  #ex-svg .ex-bar { cursor: ns-resize; }
+  #ex-svg .ex-bar:focus { outline: none; stroke: var(--ink); stroke-width: 2; }
+  #ex-svg .ex-hit { fill: transparent; cursor: ns-resize; }
+</style>
+</head>
+<body>
+<div class="page note">
+  <div class="top">
+    <span class="crumbs"><a href="../index.html">Learning Log</a><span>/</span><a href="../inference.html">Inference Engineering</a></span>
+    <button class="theme" type="button" id="theme" aria-label="Switch between light and dark mode" title="Light / dark"></button>
+  </div>
+
+  <p class="kicker">Topic 15 · The Transformer</p>
+  <h1>LayerNorm and RMSNorm</h1>
+  <p class="lede">Before attention or the MLP reads a token's vector, the vector is rescaled to a standard size. It is two lines of arithmetic that cost almost nothing to run, and they are very easy to get slightly wrong.</p>
+  <p class="meta"><span><b>20 min</b></span><span>Go deeper: <a href="https://arxiv.org/abs/1607.06450" target="_blank" rel="noopener">Ba, Kiros &amp; Hinton 2016, Layer Normalization</a></span><span><a href="https://arxiv.org/abs/1910.07467" target="_blank" rel="noopener">Zhang &amp; Sennrich 2019, Root Mean Square Layer Normalization</a></span><span><a href="https://arxiv.org/abs/2002.04745" target="_blank" rel="noopener">Xiong et al. 2020, On Layer Normalization in the Transformer Architecture</a></span></p>
+  <p class="meta"><span>Builds on: reductions along an axis and <code>keepdims</code> (<a href="02-tensors-shapes-broadcasting.html">topic 2</a>), memory-bound element-wise ops and fusion (<a href="03-neural-network-forward-pass.html">topic 3</a>), temperature and FP32 reductions (<a href="04-softmax-probabilities.html">topic 4</a>).</span></p>
+
+  <div class="blk sky">
+    <span class="tag">In short</span>
+    <ul>
+      <li>As a token's vector passes through the layers, its numbers grow. In real GPT-2 runs they grow about 50 times over 11 layers, and one token reaches values near 3,000. A <strong>norm</strong> rescales the vector to a standard size before each sub-layer reads it.</li>
+      <li><strong>LayerNorm</strong> (GPT-2) subtracts the vector's mean, divides by its standard deviation, then applies a learned per-feature scale (<strong>γ</strong>, the weight) and shift (<strong>β</strong>, the bias).</li>
+      <li><strong>RMSNorm</strong> (Llama) skips the mean: it divides by the root-mean-square and applies only a learned scale. It is cheaper and works as well.</li>
+      <li>Both work <strong>per token, across its features</strong>, so a token's result never depends on other tokens or other users in the batch.</li>
+      <li>Modern models are <strong>pre-norm</strong>: they normalise the <em>input</em> of each sub-layer and add one final norm before the LM head (<code>ln_f</code> in GPT-2).</li>
+      <li>A norm is cheap in FLOPs but <strong>memory-bound</strong>, so engines fuse it with its neighbours. Do its reductions in <strong>FP32</strong>.</li>
+    </ul>
+  </div>
+
+  <h2><span class="no">01</span>The problem: the numbers drift in size</h2>
+  <p>Each token enters the model as a vector of 768 numbers (GPT-2 small). This vector is called the token's <strong>hidden state</strong>. It then passes through 12 blocks, one after another. Each block computes an update and <em>adds</em> it to the vector, so the vector keeps whatever it already had plus something new. (That running vector is called the <strong>residual stream</strong>; it gets its own page in <a href="17-residual-stream-transformer-block.html">topic 17</a>.)</p>
+  <p>Adding things again and again tends to make numbers bigger. To see how much bigger, we need one number for "how big is this vector". We use the <strong>root-mean-square</strong> (RMS): square every number, take the average, and take the square root. It is roughly "the typical size of one number in the vector". For <code>[3, −4]</code> it is √((9 + 16) / 2) ≈ 3.54.</p>
+  <figure class="fig">
+    <svg viewBox="0 0 1100 430" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Line chart on a log scale: RMS of each token hidden state in GPT-2 small. The tokens are, you and question mark grow from about 0.2 to about 10 over 11 blocks; the first token How grows to 112. All fall at the final point, after ln_f."><rect x="761.7" y="30.0" width="58.3" height="310.0" rx="0" class="r-mint" /><line x1="104" y1="340.0" x2="804" y2="340.0" class="a-grid"/><text x="96.0" y="344.5" class="svg-soft" font-size="13" text-anchor="end" font-weight="400" >0.1</text><line x1="104" y1="253.7" x2="804" y2="253.7" class="a-grid"/><text x="96.0" y="258.2" class="svg-soft" font-size="13" text-anchor="end" font-weight="400" >1</text><line x1="104" y1="167.4" x2="804" y2="167.4" class="a-grid"/><text x="96.0" y="171.9" class="svg-soft" font-size="13" text-anchor="end" font-weight="400" >10</text><line x1="104" y1="81.2" x2="804" y2="81.2" class="a-grid"/><text x="96.0" y="85.7" class="svg-soft" font-size="13" text-anchor="end" font-weight="400" >100</text><text x="30.0" y="190.0" class="svg-soft" font-size="13" text-anchor="middle" font-weight="400" transform="rotate(-90 30 190.0)">RMS of the vector (log scale)</text><text x="110.0" y="364.0" class="svg-mono" font-size="12.5" text-anchor="middle" font-weight="400" >emb</text><text x="166.7" y="364.0" class="svg-soft" font-size="12.5" text-anchor="middle" font-weight="400" >1</text><text x="223.3" y="364.0" class="svg-soft" font-size="12.5" text-anchor="middle" font-weight="400" >2</text><text x="280.0" y="364.0" class="svg-soft" font-size="12.5" text-anchor="middle" font-weight="400" >3</text><text x="336.7" y="364.0" class="svg-soft" font-size="12.5" text-anchor="middle" font-weight="400" >4</text><text x="393.3" y="364.0" class="svg-soft" font-size="12.5" text-anchor="middle" font-weight="400" >5</text><text x="450.0" y="364.0" class="svg-soft" font-size="12.5" text-anchor="middle" font-weight="400" >6</text><text x="506.7" y="364.0" class="svg-soft" font-size="12.5" text-anchor="middle" font-weight="400" >7</text><text x="563.3" y="364.0" class="svg-soft" font-size="12.5" text-anchor="middle" font-weight="400" >8</text><text x="620.0" y="364.0" class="svg-soft" font-size="12.5" text-anchor="middle" font-weight="400" >9</text><text x="676.7" y="364.0" class="svg-soft" font-size="12.5" text-anchor="middle" font-weight="400" >10</text><text x="733.3" y="364.0" class="svg-soft" font-size="12.5" text-anchor="middle" font-weight="400" >11</text><text x="790.0" y="364.0" class="svg-mono" font-size="12.5" text-anchor="middle" font-weight="400" >12 + ln_f</text><text x="450.0" y="392.0" class="svg-faint" font-size="13" text-anchor="middle" font-weight="400" >after the embedding, then after each block</text><polyline points="110.0,291.0 166.7,197.5 223.3,136.8 280.0,84.1 336.7,81.6 393.3,79.6 450.0,78.5 506.7,77.8 563.3,77.4 620.0,77.1 676.7,77.0 733.3,77.0" class="l-peach" fill="none" stroke-width="2.6"/><line x1="733.3" y1="77.0" x2="790.0" y2="217.1" class="l-peach" stroke-width="2.2" stroke-dasharray="5 4"/><circle cx="110.0" cy="291.0" r="3.6" class="d-peach"><title>How: RMS 0.37 at embedding</title></circle><circle cx="166.7" cy="197.5" r="3.6" class="d-peach"><title>How: RMS 4.48 at block 1</title></circle><circle cx="223.3" cy="136.8" r="3.6" class="d-peach"><title>How: RMS 22.65 at block 2</title></circle><circle cx="280.0" cy="84.1" r="3.6" class="d-peach"><title>How: RMS 92.4 at block 3</title></circle><circle cx="336.7" cy="81.6" r="3.6" class="d-peach"><title>How: RMS 98.83 at block 4</title></circle><circle cx="393.3" cy="79.6" r="3.6" class="d-peach"><title>How: RMS 104.14 at block 5</title></circle><circle cx="450.0" cy="78.5" r="3.6" class="d-peach"><title>How: RMS 107.46 at block 6</title></circle><circle cx="506.7" cy="77.8" r="3.6" class="d-peach"><title>How: RMS 109.44 at block 7</title></circle><circle cx="563.3" cy="77.4" r="3.6" class="d-peach"><title>How: RMS 110.64 at block 8</title></circle><circle cx="620.0" cy="77.1" r="3.6" class="d-peach"><title>How: RMS 111.37 at block 9</title></circle><circle cx="676.7" cy="77.0" r="3.6" class="d-peach"><title>How: RMS 111.73 at block 10</title></circle><circle cx="733.3" cy="77.0" r="3.6" class="d-peach"><title>How: RMS 111.75 at block 11</title></circle><circle cx="790.0" cy="217.1" r="3.6" class="d-peach"><title>How: RMS 2.66 at block 12 + ln_f</title></circle><polyline points="110.0,312.2 166.7,230.7 223.3,230.3 280.0,227.6 336.7,222.8 393.3,218.4 450.0,214.7 506.7,211.6 563.3,208.3 620.0,200.5 676.7,190.3 733.3,166.0" class="l-sky" fill="none" stroke-width="2.6"/><line x1="733.3" y1="166.0" x2="790.0" y2="178.6" class="l-sky" stroke-width="2.2" stroke-dasharray="5 4"/><circle cx="110.0" cy="312.2" r="3.6" class="d-sky"><title>are: RMS 0.21 at embedding</title></circle><circle cx="166.7" cy="230.7" r="3.6" class="d-sky"><title>are: RMS 1.85 at block 1</title></circle><circle cx="223.3" cy="230.3" r="3.6" class="d-sky"><title>are: RMS 1.87 at block 2</title></circle><circle cx="280.0" cy="227.6" r="3.6" class="d-sky"><title>are: RMS 2.01 at block 3</title></circle><circle cx="336.7" cy="222.8" r="3.6" class="d-sky"><title>are: RMS 2.28 at block 4</title></circle><circle cx="393.3" cy="218.4" r="3.6" class="d-sky"><title>are: RMS 2.57 at block 5</title></circle><circle cx="450.0" cy="214.7" r="3.6" class="d-sky"><title>are: RMS 2.83 at block 6</title></circle><circle cx="506.7" cy="211.6" r="3.6" class="d-sky"><title>are: RMS 3.08 at block 7</title></circle><circle cx="563.3" cy="208.3" r="3.6" class="d-sky"><title>are: RMS 3.36 at block 8</title></circle><circle cx="620.0" cy="200.5" r="3.6" class="d-sky"><title>are: RMS 4.14 at block 9</title></circle><circle cx="676.7" cy="190.3" r="3.6" class="d-sky"><title>are: RMS 5.43 at block 10</title></circle><circle cx="733.3" cy="166.0" r="3.6" class="d-sky"><title>are: RMS 10.39 at block 11</title></circle><circle cx="790.0" cy="178.6" r="3.6" class="d-sky"><title>are: RMS 7.43 at block 12 + ln_f</title></circle><polyline points="110.0,315.9 166.7,228.5 223.3,227.7 280.0,226.3 336.7,223.0 393.3,218.9 450.0,215.0 506.7,211.0 563.3,206.8 620.0,199.8 676.7,189.8 733.3,170.4" class="l-mint" fill="none" stroke-width="2.6"/><line x1="733.3" y1="170.4" x2="790.0" y2="170.0" class="l-mint" stroke-width="2.2" stroke-dasharray="5 4"/><circle cx="110.0" cy="315.9" r="3.6" class="d-mint"><title>you: RMS 0.19 at embedding</title></circle><circle cx="166.7" cy="228.5" r="3.6" class="d-mint"><title>you: RMS 1.96 at block 1</title></circle><circle cx="223.3" cy="227.7" r="3.6" class="d-mint"><title>you: RMS 2.0 at block 2</title></circle><circle cx="280.0" cy="226.3" r="3.6" class="d-mint"><title>you: RMS 2.08 at block 3</title></circle><circle cx="336.7" cy="223.0" r="3.6" class="d-mint"><title>you: RMS 2.27 at block 4</title></circle><circle cx="393.3" cy="218.9" r="3.6" class="d-mint"><title>you: RMS 2.53 at block 5</title></circle><circle cx="450.0" cy="215.0" r="3.6" class="d-mint"><title>you: RMS 2.81 at block 6</title></circle><circle cx="506.7" cy="211.0" r="3.6" class="d-mint"><title>you: RMS 3.13 at block 7</title></circle><circle cx="563.3" cy="206.8" r="3.6" class="d-mint"><title>you: RMS 3.5 at block 8</title></circle><circle cx="620.0" cy="199.8" r="3.6" class="d-mint"><title>you: RMS 4.22 at block 9</title></circle><circle cx="676.7" cy="189.8" r="3.6" class="d-mint"><title>you: RMS 5.5 at block 10</title></circle><circle cx="733.3" cy="170.4" r="3.6" class="d-mint"><title>you: RMS 9.23 at block 11</title></circle><circle cx="790.0" cy="170.0" r="3.6" class="d-mint"><title>you: RMS 9.33 at block 12 + ln_f</title></circle><polyline points="110.0,315.9 166.7,227.6 223.3,226.6 280.0,223.7 336.7,219.8 393.3,218.1 450.0,214.6 506.7,209.3 563.3,205.4 620.0,198.5 676.7,185.4 733.3,166.2" class="l-butter" fill="none" stroke-width="2.6"/><line x1="733.3" y1="166.2" x2="790.0" y2="168.1" class="l-butter" stroke-width="2.2" stroke-dasharray="5 4"/><circle cx="110.0" cy="315.9" r="3.6" class="d-butter"><title>?: RMS 0.19 at embedding</title></circle><circle cx="166.7" cy="227.6" r="3.6" class="d-butter"><title>?: RMS 2.01 at block 1</title></circle><circle cx="223.3" cy="226.6" r="3.6" class="d-butter"><title>?: RMS 2.06 at block 2</title></circle><circle cx="280.0" cy="223.7" r="3.6" class="d-butter"><title>?: RMS 2.23 at block 3</title></circle><circle cx="336.7" cy="219.8" r="3.6" class="d-butter"><title>?: RMS 2.47 at block 4</title></circle><circle cx="393.3" cy="218.1" r="3.6" class="d-butter"><title>?: RMS 2.59 at block 5</title></circle><circle cx="450.0" cy="214.6" r="3.6" class="d-butter"><title>?: RMS 2.84 at block 6</title></circle><circle cx="506.7" cy="209.3" r="3.6" class="d-butter"><title>?: RMS 3.27 at block 7</title></circle><circle cx="563.3" cy="205.4" r="3.6" class="d-butter"><title>?: RMS 3.63 at block 8</title></circle><circle cx="620.0" cy="198.5" r="3.6" class="d-butter"><title>?: RMS 4.36 at block 9</title></circle><circle cx="676.7" cy="185.4" r="3.6" class="d-butter"><title>?: RMS 6.19 at block 10</title></circle><circle cx="733.3" cy="166.2" r="3.6" class="d-butter"><title>?: RMS 10.35 at block 11</title></circle><circle cx="790.0" cy="168.1" r="3.6" class="d-butter"><title>?: RMS 9.83 at block 12 + ln_f</title></circle><text x="850.0" y="44.0" class="svg-faint" font-size="12.5" text-anchor="start" font-weight="400" >token</text><text x="946.0" y="44.0" class="svg-faint" font-size="12.5" text-anchor="start" font-weight="400" >emb → blk 11</text><line x1="850" y1="66" x2="872" y2="66" class="l-peach" stroke-width="3"/><text x="880.0" y="70.0" class="svg-mono" font-size="13" text-anchor="start" font-weight="400" >“How”</text><text x="946.0" y="70.0" class="svg-mono" font-size="13" text-anchor="start" font-weight="400" >0.37 → 111.75</text><line x1="850" y1="96" x2="872" y2="96" class="l-sky" stroke-width="3"/><text x="880.0" y="100.0" class="svg-mono" font-size="13" text-anchor="start" font-weight="400" >“␣are”</text><text x="946.0" y="100.0" class="svg-mono" font-size="13" text-anchor="start" font-weight="400" >0.21 → 10.39</text><line x1="850" y1="126" x2="872" y2="126" class="l-mint" stroke-width="3"/><text x="880.0" y="130.0" class="svg-mono" font-size="13" text-anchor="start" font-weight="400" >“␣you”</text><text x="946.0" y="130.0" class="svg-mono" font-size="13" text-anchor="start" font-weight="400" >0.19 → 9.23</text><line x1="850" y1="156" x2="872" y2="156" class="l-butter" stroke-width="3"/><text x="880.0" y="160.0" class="svg-mono" font-size="13" text-anchor="start" font-weight="400" >“?”</text><text x="946.0" y="160.0" class="svg-mono" font-size="13" text-anchor="start" font-weight="400" >0.19 → 10.35</text><text x="850.0" y="210.0" class="svg-soft" font-size="12.5" text-anchor="start" font-weight="400" >“How”: one of its 768</text><text x="850.0" y="228.0" class="svg-soft" font-size="12.5" text-anchor="start" font-weight="400" >numbers reaches 2,999</text><text x="850.0" y="266.0" class="svg-soft" font-size="12.5" text-anchor="start" font-weight="400" >Others: about 50×</text><text x="850.0" y="284.0" class="svg-soft" font-size="12.5" text-anchor="start" font-weight="400" >bigger after 11 blocks</text><text x="792.0" y="24.0" class="t-mint svg-text" font-size="13" text-anchor="middle" font-weight="600" >ln_f</text></svg>
+    <figcaption><b>Real GPT-2 small, prompt "How are you?".</b> The RMS of each token's hidden state after the embedding, after each block, and at the end. These numbers come from the golden file of reference outputs (made with Hugging Face's GPT-2). Note that the vertical axis is logarithmic: each grid line is 10 times the one below it. The last point is measured after the final LayerNorm, <code>ln_f</code> (section 06), so it no longer shows the drift: "How" drops from 112 to 2.7, and the other tokens end between 7 and 10.</figcaption>
+  </figure>
+  <p>Read the picture from left to right. The tokens " are", " you" and "?" start with RMS ≈ 0.2 and end block 11 near 10, so they grew about 50 times. The first token, "How", jumps to 112, and a single one of its 768 numbers reaches almost 3,000. (A huge value in the first token is a known quirk of trained transformers; for this page the point is only that sizes vary wildly.)</p>
+  <p>Why does that hurt?</p>
+  <ul>
+    <li><strong>A layer's weights were tuned for inputs of a certain size.</strong> A matmul's output grows with its input, so a vector that is 50 times bigger gives outputs that are 50 times bigger. Then the activation (GELU) sits in a different part of its curve, and attention scores become 50 times bigger too. Bigger scores make softmax sharper, exactly like a lower temperature (<a href="04-softmax-probabilities.html">topic 4</a>). The same layer would behave differently for "How" than for " are".</li>
+    <li><strong>Number formats have limits.</strong> FP16's largest value is 65,504. A value of 3,000, multiplied by a few weights and summed over 768 terms, can get there.</li>
+    <li><strong>Training goes unstable.</strong> When values grow layer after layer, so do the gradients, and deep stacks stop learning.</li>
+  </ul>
+  <p>The fix is simple: <strong>before a sub-layer reads the vector, rescale a copy of it to a standard size.</strong> That is what a norm does. Think of the auto-level button in a sound editor: it makes every clip play at the same loudness without changing the tune. The analogy breaks in one place: after levelling, the model also applies a learned "equaliser" (γ and β) that turns each of the 768 features up or down by its own amount.</p>
+
+  <h2><span class="no">02</span>LayerNorm, one step at a time</h2>
+  <p>We will normalise one token with only 4 features, <code>x = [1, 2, 3, 6]</code>, so that every number can be checked by hand. A real GPT-2 token has 768 features, but the steps are exactly the same.</p>
+  <figure class="fig">
+    <p class="fig-hint">Press Next (or Play) to walk through the computation. Prev goes back one step.</p>
+    <svg id="ls-svg" viewBox="0 0 1100 400" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Bar chart of a 4-feature vector being normalised by LayerNorm, one step at a time"><line x1="310" y1="313.9" x2="892" y2="313.9" class="a-grid"/><text x="300.0" y="318.4" class="svg-soft" font-size="13" text-anchor="end" font-weight="400" >−2</text><line x1="310" y1="249.4" x2="892" y2="249.4" class="a-grid"/><text x="300.0" y="253.9" class="svg-soft" font-size="13" text-anchor="end" font-weight="400" >0</text><line x1="310" y1="185.0" x2="892" y2="185.0" class="a-grid"/><text x="300.0" y="189.5" class="svg-soft" font-size="13" text-anchor="end" font-weight="400" >2</text><line x1="310" y1="120.6" x2="892" y2="120.6" class="a-grid"/><text x="300.0" y="125.1" class="svg-soft" font-size="13" text-anchor="end" font-weight="400" >4</text><line x1="310" y1="56.1" x2="892" y2="56.1" class="a-grid"/><text x="300.0" y="60.6" class="svg-soft" font-size="13" text-anchor="end" font-weight="400" >6</text><line x1="310" y1="249.4" x2="892" y2="249.4" class="a-line"/><line id="ls-mean" x1="310" y1="152.8" x2="892" y2="152.8" class="l-peach" stroke-width="2.4" stroke-dasharray="7 5" opacity="0"/><text x="898.0" y="157.8" class="t-peach svg-text" font-size="13.5" text-anchor="start" font-weight="600" id="ls-meanlab" opacity="0">mean = 3</text><rect x="330.0" y="217.2" width="110.0" height="32.2" rx="4" class="c-sky" id="ls-b0"/><text x="385.0" y="208.2" class="svg-mono" font-size="14" text-anchor="middle" font-weight="400" id="ls-v0">1</text><text x="385.0" y="360.0" class="svg-soft" font-size="13" text-anchor="middle" font-weight="400" >feature 1</text><text x="385.0" y="382.0" class="svg-mono" font-size="12.5" text-anchor="middle" font-weight="400" id="ls-p0"></text><rect x="474.0" y="185.0" width="110.0" height="64.4" rx="4" class="c-sky" id="ls-b1"/><text x="529.0" y="176.0" class="svg-mono" font-size="14" text-anchor="middle" font-weight="400" id="ls-v1">2</text><text x="529.0" y="360.0" class="svg-soft" font-size="13" text-anchor="middle" font-weight="400" >feature 2</text><text x="529.0" y="382.0" class="svg-mono" font-size="12.5" text-anchor="middle" font-weight="400" id="ls-p1"></text><rect x="618.0" y="152.8" width="110.0" height="96.7" rx="4" class="c-sky" id="ls-b2"/><text x="673.0" y="143.8" class="svg-mono" font-size="14" text-anchor="middle" font-weight="400" id="ls-v2">3</text><text x="673.0" y="360.0" class="svg-soft" font-size="13" text-anchor="middle" font-weight="400" >feature 3</text><text x="673.0" y="382.0" class="svg-mono" font-size="12.5" text-anchor="middle" font-weight="400" id="ls-p2"></text><rect x="762.0" y="56.1" width="110.0" height="193.3" rx="4" class="c-sky" id="ls-b3"/><text x="817.0" y="47.1" class="svg-mono" font-size="14" text-anchor="middle" font-weight="400" id="ls-v3">6</text><text x="817.0" y="360.0" class="svg-soft" font-size="13" text-anchor="middle" font-weight="400" >feature 4</text><text x="817.0" y="382.0" class="svg-mono" font-size="12.5" text-anchor="middle" font-weight="400" id="ls-p3"></text><text x="40.0" y="60.0" class="svg-text" font-size="15" text-anchor="start" font-weight="600" >One number per token</text><rect x="40.0" y="78.0" width="220.0" height="42.0" rx="8" class="c-cell" id="ls-s0-box"/><text x="54.0" y="105.0" class="svg-soft" font-size="14" text-anchor="start" font-weight="400" >mean μ</text><text x="246.0" y="105.0" class="svg-mono" font-size="15" text-anchor="end" font-weight="600" id="ls-s0">?</text><rect x="40.0" y="134.0" width="220.0" height="42.0" rx="8" class="c-cell" id="ls-s1-box"/><text x="54.0" y="161.0" class="svg-soft" font-size="14" text-anchor="start" font-weight="400" >variance σ²</text><text x="246.0" y="161.0" class="svg-mono" font-size="15" text-anchor="end" font-weight="600" id="ls-s1">?</text><rect x="40.0" y="190.0" width="220.0" height="42.0" rx="8" class="c-cell" id="ls-s2-box"/><text x="54.0" y="217.0" class="svg-soft" font-size="14" text-anchor="start" font-weight="400" >√(σ² + ε)</text><text x="246.0" y="217.0" class="svg-mono" font-size="15" text-anchor="end" font-weight="600" id="ls-s2">?</text><text x="40.0" y="290.0" class="svg-soft" font-size="13" text-anchor="start" font-weight="400" id="ls-side1"></text><text x="40.0" y="310.0" class="svg-soft" font-size="13" text-anchor="start" font-weight="400" id="ls-side2"></text><text x="601.0" y="24.0" class="svg-text" font-size="15" text-anchor="middle" font-weight="600" id="ls-title">x</text></svg>
+    <div class="wctl"><div class="grp"><button type="button" id="ls-prev">← Prev</button><button type="button" id="ls-next">Next →</button><button type="button" id="ls-play">Play</button><button type="button" id="ls-reset">Reset</button></div><span class="stepno" id="ls-no"></span></div>
+    <div class="wcap" id="ls-cap"></div>
+    <figcaption><b>LayerNorm on one token.</b> The first five steps make the vector "standard": centred on 0 with a spread of 1. The last two steps apply what the model learned: the weight γ scales each feature, and the bias β shifts it. Every number here is from a NumPy run, and PyTorch's <code>nn.LayerNorm</code> gives the same result.</figcaption>
+  </figure>
+  <p>Here are the same steps in words:</p>
+  <ol>
+    <li><strong>Mean.</strong> Add the 4 numbers and divide by 4: (1 + 2 + 3 + 6) / 4 = 3. This is the vector's centre.</li>
+    <li><strong>Subtract the mean.</strong> <code>[−2, −1, 0, 3]</code>. Now the numbers are centred on 0.</li>
+    <li><strong>Variance.</strong> Square each centred number, <code>[4, 1, 0, 9]</code>, and average them: 14 / 4 = 3.5. The variance measures how spread out the numbers are. Note that we divide by <strong>N = 4</strong>, not by N − 1 = 3 (section 08 explains why that matters).</li>
+    <li><strong>Standard deviation.</strong> Take √(3.5 + 0.00001) = 1.8708. The tiny 0.00001 is called <strong>epsilon</strong> (ε). It is there so that we never divide by zero: a vector whose numbers are all equal has variance 0.</li>
+    <li><strong>Divide.</strong> <code>[−2, −1, 0, 3] / 1.8708 = [−1.0690, −0.5345, 0, 1.6036]</code>. This vector has mean 0 and variance 1 (to within ε).</li>
+    <li><strong>Scale by γ</strong> (gamma, the learned <em>weight</em>), one number per feature. With γ = <code>[1, 0.5, 2, 1]</code> we get <code>[−1.0690, −0.2673, 0, 1.6036]</code>.</li>
+    <li><strong>Shift by β</strong> (beta, the learned <em>bias</em>), one number per feature. With β = <code>[0, 0.1, 0, −0.5]</code> we get <code>[−1.0690, −0.1673, 0, 1.1036]</code>.</li>
+  </ol>
+  <p>Why learn γ and β at all, if we just made everything standard? Because "mean 0, variance 1 for every feature" is a rule we imposed, not something the model asked for. γ and β give the model a way to choose its own size and offset for each feature. They are fixed after training, like every other weight.</p>
+  <p>Now the general rule. For one token's vector x with d features:</p>
+  <div class="formula"><span>LayerNorm(x) = γ ⊙ (x − μ) / √(σ² + ε) + β</span><span class="say">μ = mean of x · σ² = mean of (x − μ)² · ⊙ = multiply feature by feature</span></div>
+  <ul>
+    <li><strong>x</strong> is one token's vector, d numbers (d = 768 in GPT-2 small).</li>
+    <li><strong>μ</strong> (mu) is its mean, one number. <strong>σ²</strong> (sigma squared) is its variance, one number, computed by dividing by d.</li>
+    <li><strong>ε</strong> (epsilon) is a small constant from the config. GPT-2's <code>config.json</code> says <code>"layer_norm_epsilon": 1e-05</code>.</li>
+    <li><strong>γ</strong> and <strong>β</strong> are learned vectors of d numbers each. In GPT-2 they are stored as <code>ln_1.weight</code> and <code>ln_1.bias</code>, each of shape <code>(768,)</code>.</li>
+  </ul>
+  <div class="blk butter">
+    <span class="tag">Always remember</span>
+    <p>Multiply a token's vector by any positive number and LayerNorm's output does not change: the mean and the standard deviation scale by the same amount, and they cancel. That is exactly the property we wanted. Section 05 lets you try it.</p>
+  </div>
+
+  <h2><span class="no">03</span>Which numbers get averaged: one token, all its features</h2>
+  <p>The input to a norm is a matrix: T tokens, each with d features, so shape <code>(T, d)</code>. A norm could average along either direction. LayerNorm averages <strong>along a row</strong>: one token, all of its own features.</p>
+  <figure class="fig">
+    <svg viewBox="0 0 1100 400" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="A grid of 3 tokens by 8 features. LayerNorm averages along one row (one token, all its features). BatchNorm would average along one column (one feature, many examples)."><defs><marker id="axm" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="currentColor" class="svg-faint"/></marker></defs><text x="454.0" y="30.0" class="svg-soft" font-size="13.5" text-anchor="middle" font-weight="400" >features (d = 768 in GPT-2; 8 shown)  →</text><text x="134.0" y="98.0" class="svg-mono" font-size="13.5" text-anchor="end" font-weight="400" >“How”</text><text x="134.0" y="152.0" class="svg-mono" font-size="13.5" text-anchor="end" font-weight="400" >“␣are”</text><text x="134.0" y="206.0" class="svg-mono" font-size="13.5" text-anchor="end" font-weight="400" >“␣you”</text><text x="40.0" y="151.0" class="svg-soft" font-size="13.5" text-anchor="middle" font-weight="400" transform="rotate(-90 40 151.0)">tokens ↓</text><rect x="144.0" y="119.0" width="614.0" height="56.0" rx="10" class="c-mint" /><rect x="601" y="64" width="80" height="166" rx="10" class="c-peach" fill-opacity="0.35" stroke-dasharray="6 4"/><rect x="150.0" y="70.0" width="70.0" height="46.0" rx="6" class="c-cell" /><text x="185.0" y="98.0" class="svg-mono" font-size="13.5" text-anchor="middle" font-weight="400" >0.4</text><rect x="226.0" y="70.0" width="70.0" height="46.0" rx="6" class="c-cell" /><text x="261.0" y="98.0" class="svg-mono" font-size="13.5" text-anchor="middle" font-weight="400" >−1.2</text><rect x="302.0" y="70.0" width="70.0" height="46.0" rx="6" class="c-cell" /><text x="337.0" y="98.0" class="svg-mono" font-size="13.5" text-anchor="middle" font-weight="400" >2.0</text><rect x="378.0" y="70.0" width="70.0" height="46.0" rx="6" class="c-cell" /><text x="413.0" y="98.0" class="svg-mono" font-size="13.5" text-anchor="middle" font-weight="400" >0.1</text><rect x="454.0" y="70.0" width="70.0" height="46.0" rx="6" class="c-cell" /><text x="489.0" y="98.0" class="svg-mono" font-size="13.5" text-anchor="middle" font-weight="400" >−0.3</text><rect x="530.0" y="70.0" width="70.0" height="46.0" rx="6" class="c-cell" /><text x="565.0" y="98.0" class="svg-mono" font-size="13.5" text-anchor="middle" font-weight="400" >0.9</text><rect x="606.0" y="70.0" width="70.0" height="46.0" rx="6" class="c-cell" /><text x="641.0" y="98.0" class="svg-mono" font-size="13.5" text-anchor="middle" font-weight="400" >−0.6</text><rect x="682.0" y="70.0" width="70.0" height="46.0" rx="6" class="c-cell" /><text x="717.0" y="98.0" class="svg-mono" font-size="13.5" text-anchor="middle" font-weight="400" >1.5</text><rect x="150.0" y="124.0" width="70.0" height="46.0" rx="6" class="c-cell" /><text x="185.0" y="152.0" class="svg-mono" font-size="13.5" text-anchor="middle" font-weight="400" >−0.2</text><rect x="226.0" y="124.0" width="70.0" height="46.0" rx="6" class="c-cell" /><text x="261.0" y="152.0" class="svg-mono" font-size="13.5" text-anchor="middle" font-weight="400" >0.7</text><rect x="302.0" y="124.0" width="70.0" height="46.0" rx="6" class="c-cell" /><text x="337.0" y="152.0" class="svg-mono" font-size="13.5" text-anchor="middle" font-weight="400" >0.3</text><rect x="378.0" y="124.0" width="70.0" height="46.0" rx="6" class="c-cell" /><text x="413.0" y="152.0" class="svg-mono" font-size="13.5" text-anchor="middle" font-weight="400" >−1.1</text><rect x="454.0" y="124.0" width="70.0" height="46.0" rx="6" class="c-cell" /><text x="489.0" y="152.0" class="svg-mono" font-size="13.5" text-anchor="middle" font-weight="400" >0.8</text><rect x="530.0" y="124.0" width="70.0" height="46.0" rx="6" class="c-cell" /><text x="565.0" y="152.0" class="svg-mono" font-size="13.5" text-anchor="middle" font-weight="400" >0.0</text><rect x="606.0" y="124.0" width="70.0" height="46.0" rx="6" class="c-cell" /><text x="641.0" y="152.0" class="svg-mono" font-size="13.5" text-anchor="middle" font-weight="400" >1.9</text><rect x="682.0" y="124.0" width="70.0" height="46.0" rx="6" class="c-cell" /><text x="717.0" y="152.0" class="svg-mono" font-size="13.5" text-anchor="middle" font-weight="400" >−0.5</text><rect x="150.0" y="178.0" width="70.0" height="46.0" rx="6" class="c-cell" /><text x="185.0" y="206.0" class="svg-mono" font-size="13.5" text-anchor="middle" font-weight="400" >1.1</text><rect x="226.0" y="178.0" width="70.0" height="46.0" rx="6" class="c-cell" /><text x="261.0" y="206.0" class="svg-mono" font-size="13.5" text-anchor="middle" font-weight="400" >0.2</text><rect x="302.0" y="178.0" width="70.0" height="46.0" rx="6" class="c-cell" /><text x="337.0" y="206.0" class="svg-mono" font-size="13.5" text-anchor="middle" font-weight="400" >−0.9</text><rect x="378.0" y="178.0" width="70.0" height="46.0" rx="6" class="c-cell" /><text x="413.0" y="206.0" class="svg-mono" font-size="13.5" text-anchor="middle" font-weight="400" >0.6</text><rect x="454.0" y="178.0" width="70.0" height="46.0" rx="6" class="c-cell" /><text x="489.0" y="206.0" class="svg-mono" font-size="13.5" text-anchor="middle" font-weight="400" >−1.4</text><rect x="530.0" y="178.0" width="70.0" height="46.0" rx="6" class="c-cell" /><text x="565.0" y="206.0" class="svg-mono" font-size="13.5" text-anchor="middle" font-weight="400" >0.3</text><rect x="606.0" y="178.0" width="70.0" height="46.0" rx="6" class="c-cell" /><text x="641.0" y="206.0" class="svg-mono" font-size="13.5" text-anchor="middle" font-weight="400" >0.5</text><rect x="682.0" y="178.0" width="70.0" height="46.0" rx="6" class="c-cell" /><text x="717.0" y="206.0" class="svg-mono" font-size="13.5" text-anchor="middle" font-weight="400" >0.2</text><path d="M764 147.0 H800" class="a-line" stroke-width="1.8" marker-end="url(#axm)" /><text x="808.0" y="139.0" class="t-mint svg-text" font-size="14" text-anchor="start" font-weight="600" >LayerNorm / RMSNorm:</text><text x="808.0" y="159.0" class="svg-soft" font-size="13" text-anchor="start" font-weight="400" >one token, all its features</text><text x="808.0" y="177.0" class="svg-soft" font-size="13" text-anchor="start" font-weight="400" >→ its own μ and σ²</text><text x="641.0" y="262.0" class="t-peach svg-text" font-size="13.5" text-anchor="middle" font-weight="600" >BatchNorm (not in LLMs):</text><text x="641.0" y="281.0" class="svg-soft" font-size="13" text-anchor="middle" font-weight="400" >one feature, many examples</text><text x="150.0" y="324.0" class="svg-mono" font-size="14" text-anchor="start" font-weight="400" >x: (T, 768)   μ, σ²: (T, 1)   γ, β: (768,)   output: (T, 768)</text><text x="150.0" y="346.0" class="svg-faint" font-size="12.5" text-anchor="start" font-weight="400" >The numbers in the grid are illustrative.</text></svg>
+    <figcaption><b>LayerNorm and RMSNorm work on rows.</b> Each token gets its own mean and variance, computed only from its own numbers. Then γ and β, which have one number per column, are broadcast down every row (<a href="02-tensors-shapes-broadcasting.html">topic 2</a>). BatchNorm, which LLMs don't use, works on columns.</figcaption>
+  </figure>
+  <ul>
+    <li><strong>Shapes in GPT-2 small:</strong> the input is <code>(T, 768)</code>. The mean and variance are <code>(T, 1)</code>, one per token, kept with <code>keepdims</code> so that they broadcast. γ and β are <code>(768,)</code>. The output is <code>(T, 768)</code> again.</li>
+    <li><strong>Each token is normalised on its own.</strong> A token's result does not depend on the other tokens in the prompt or on other users' requests in the batch. That keeps batching safe, and it means prefill and decode compute a token's norm in exactly the same way.</li>
+    <li><strong>BatchNorm</strong> (from image models) instead normalises each feature across the examples in a batch, which is the column direction. It needs statistics from many examples, so it is a poor fit for text, where sequences have different lengths and decode runs one token at a time.</li>
+  </ul>
+
+  <h2><span class="no">04</span>RMSNorm: skip the mean</h2>
+  <p>RMSNorm (Zhang and Sennrich, 2019) asks a simple question: do we need to subtract the mean? Their experiments found that the re-centring step contributes little, so they dropped it. What remains is "divide by the RMS, then scale".</p>
+  <div class="formula"><span>RMSNorm(x) = γ ⊙ x / √(mean(x²) + ε)</span><span class="say">no mean subtracted · no β · one reduction instead of two</span></div>
+  <p>Take the same token, <code>x = [1, 2, 3, 6]</code>:</p>
+  <ol>
+    <li><strong>Mean of the squares.</strong> (1 + 4 + 9 + 36) / 4 = 12.5.</li>
+    <li><strong>Root.</strong> √(12.5 + 0.00001) = 3.5355. This is the RMS.</li>
+    <li><strong>Divide.</strong> <code>[1, 2, 3, 6] / 3.5355 = [0.2828, 0.5657, 0.8485, 1.6971]</code>.</li>
+    <li><strong>Scale by γ</strong>, the learned weight. There is no bias to add.</li>
+  </ol>
+  <p>Look at the result: every number is still positive, and the mean is no longer 0. RMSNorm fixes the vector's <em>size</em> (its RMS becomes 1) but not its <em>centre</em>. In real models the mean of a hidden state is usually small next to its RMS, so the two norms end up close. For the real GPT-2 token " are" after block 11, the mean is 0.28 and the RMS is 10.39, and the two norms (with γ = 1, β = 0) differ by at most 0.032 on any of the 768 features.</p>
+  <table class="tbl">
+    <tr><th></th><th>LayerNorm</th><th>RMSNorm</th></tr>
+    <tr><td>Steps</td><td>mean, subtract, variance, divide, scale, shift</td><td>mean of squares, divide, scale</td></tr>
+    <tr><td>Learned vectors</td><td>γ (weight) and β (bias)</td><td>γ (weight) only</td></tr>
+    <tr><td>Output has mean 0?</td><td>yes, before β</td><td>no</td></tr>
+    <tr><td>Unchanged if the input is scaled?</td><td>yes</td><td>yes</td></tr>
+    <tr><td>Unchanged if the input is shifted?</td><td>yes</td><td>no</td></tr>
+    <tr><td>Used by</td><td>GPT-2, BERT, original Transformer</td><td>Llama, Mistral, Qwen, Gemma (and T5)</td></tr>
+  </table>
+  <p>Here are both norms in NumPy. The output below is from a real run.</p>
+<pre class="code"><code><span class="k">import</span> numpy <span class="k">as</span> np
+x     = np.<span class="f">array</span>([<span class="n">1.</span>, <span class="n">2.</span>, <span class="n">3.</span>, <span class="n">6.</span>])      <span class="cm"># one token, 4 features</span>
+gamma = np.<span class="f">array</span>([<span class="n">1.</span>, <span class="n">0.5</span>, <span class="n">2.</span>, <span class="n">1.</span>])     <span class="cm"># the norm's weight (learned)</span>
+beta  = np.<span class="f">array</span>([<span class="n">0.</span>, <span class="n">0.1</span>, <span class="n">0.</span>, -<span class="n">0.5</span>])   <span class="cm"># the norm's bias (learned)</span>
+eps   = <span class="n">1e-5</span>
+
+<span class="k">def</span> <span class="f">layer_norm</span>(x, gamma, beta, eps):
+    mean = x.<span class="f">mean</span>(-<span class="n">1</span>, keepdims=<span class="n">True</span>)                   <span class="cm"># one mean per token</span>
+    var  = ((x - mean) ** <span class="n">2</span>).<span class="f">mean</span>(-<span class="n">1</span>, keepdims=<span class="n">True</span>)   <span class="cm"># divide by N, not N - 1</span>
+    <span class="k">return</span> (x - mean) / np.<span class="f">sqrt</span>(var + eps) * gamma + beta
+
+<span class="k">def</span> <span class="f">rms_norm</span>(x, weight, eps):
+    ms = (x ** <span class="n">2</span>).<span class="f">mean</span>(-<span class="n">1</span>, keepdims=<span class="n">True</span>)              <span class="cm"># mean of the squares</span>
+    <span class="k">return</span> x / np.<span class="f">sqrt</span>(ms + eps) * weight
+
+np.<span class="f">set_printoptions</span>(precision=<span class="n">4</span>, suppress=<span class="n">True</span>)
+<span class="f">print</span>(<span class="f">layer_norm</span>(x, gamma, beta, eps))
+<span class="f">print</span>(<span class="f">layer_norm</span>(<span class="n">10</span> * x, gamma, beta, eps))   <span class="cm"># the same token, 10 times bigger</span>
+<span class="f">print</span>(<span class="f">rms_norm</span>(x, np.<span class="f">ones</span>(<span class="n">4</span>), eps))
+<span class="f">print</span>(<span class="f">rms_norm</span>(x + <span class="n">5</span>, np.<span class="f">ones</span>(<span class="n">4</span>), eps))       <span class="cm"># the same token, shifted by +5</span>
+
+X = np.<span class="f">array</span>([[<span class="n">1.</span>, <span class="n">2.</span>, <span class="n">3.</span>, <span class="n">6.</span>],
+              [<span class="n">3.</span>, <span class="n">3.</span>, <span class="n">3.</span>, <span class="n">3.</span>]])              <span class="cm"># 2 tokens: shape (T, d) = (2, 4)</span>
+<span class="f">print</span>(<span class="f">layer_norm</span>(X, gamma, beta, eps))        <span class="cm"># each row is normalised on its own</span></code></pre>
+<pre class="code out"><code>[-1.069  -0.1673  0.      1.1036]
+[-1.069  -0.1673  0.      1.1036]
+[0.2828 0.5657 0.8485 1.6971]
+[0.7303 0.852  0.9737 1.3389]
+[[-1.069  -0.1673  0.      1.1036]
+ [ 0.      0.1     0.     -0.5   ]]</code></pre>
+  <ul>
+    <li><strong>Scaling by 10 changed nothing</strong> in LayerNorm, as promised.</li>
+    <li><strong>Shifting by 5 changed RMSNorm's output</strong>, because RMSNorm doesn't remove the mean.</li>
+    <li><strong>The second token, <code>[3, 3, 3, 3]</code>, has variance 0.</strong> Thanks to ε it becomes all zeros after the divide, so the output is just β. Without ε it would be 0 / 0, which is NaN. Rows of identical numbers really happen, for example in zero-filled padding.</li>
+  </ul>
+
+  <h2><span class="no">05</span>See the difference: drag a vector</h2>
+  <figure class="fig">
+    <p class="fig-hint">Drag any blue or orange bar on the left up or down (or click it and use the arrow keys). The buttons scale or shift all six numbers at once. Both norms here use γ = 1 and β = 0.</p>
+    <svg id="ex-svg" viewBox="0 0 1100 380" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Six input bars you can drag, and the LayerNorm and RMSNorm outputs of that vector"><defs><marker id="exm" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="currentColor" class="svg-faint"/></marker></defs><text x="195.0" y="30.0" class="svg-text" font-size="15.5" text-anchor="middle" font-weight="600" >Input x (drag the bars)</text><line x1="60" y1="330.0" x2="330" y2="330.0" class="a-grid"/><text x="52.0" y="334.5" class="svg-soft" font-size="12" text-anchor="end" font-weight="400" >−4</text><line x1="60" y1="265.0" x2="330" y2="265.0" class="a-grid"/><text x="52.0" y="269.5" class="svg-soft" font-size="12" text-anchor="end" font-weight="400" >−2</text><line x1="60" y1="200.0" x2="330" y2="200.0" class="a-grid"/><text x="52.0" y="204.5" class="svg-soft" font-size="12" text-anchor="end" font-weight="400" >0</text><line x1="60" y1="135.0" x2="330" y2="135.0" class="a-grid"/><text x="52.0" y="139.5" class="svg-soft" font-size="12" text-anchor="end" font-weight="400" >2</text><line x1="60" y1="70.0" x2="330" y2="70.0" class="a-grid"/><text x="52.0" y="74.5" class="svg-soft" font-size="12" text-anchor="end" font-weight="400" >4</text><line x1="60" y1="200.0" x2="330" y2="200.0" class="a-line"/><line id="ex-meanline" x1="60" y1="0" x2="330" y2="0" class="l-peach" stroke-width="2" stroke-dasharray="6 4"/><rect x="65.0" y="0" width="35.0" height="0" rx="3" id="ex-in0" class="c-sky ex-bar" tabindex="0" role="slider" aria-label="feature 1" data-i="0"/><rect x="61.0" y="70" width="43.0" height="260" class="ex-hit" data-i="0"/><text x="82.5" y="0.0" class="svg-mono" font-size="12" text-anchor="middle" font-weight="400" id="ex-int0"></text><rect x="110.0" y="0" width="35.0" height="0" rx="3" id="ex-in1" class="c-sky ex-bar" tabindex="0" role="slider" aria-label="feature 2" data-i="1"/><rect x="106.0" y="70" width="43.0" height="260" class="ex-hit" data-i="1"/><text x="127.5" y="0.0" class="svg-mono" font-size="12" text-anchor="middle" font-weight="400" id="ex-int1"></text><rect x="155.0" y="0" width="35.0" height="0" rx="3" id="ex-in2" class="c-sky ex-bar" tabindex="0" role="slider" aria-label="feature 3" data-i="2"/><rect x="151.0" y="70" width="43.0" height="260" class="ex-hit" data-i="2"/><text x="172.5" y="0.0" class="svg-mono" font-size="12" text-anchor="middle" font-weight="400" id="ex-int2"></text><rect x="200.0" y="0" width="35.0" height="0" rx="3" id="ex-in3" class="c-sky ex-bar" tabindex="0" role="slider" aria-label="feature 4" data-i="3"/><rect x="196.0" y="70" width="43.0" height="260" class="ex-hit" data-i="3"/><text x="217.5" y="0.0" class="svg-mono" font-size="12" text-anchor="middle" font-weight="400" id="ex-int3"></text><rect x="245.0" y="0" width="35.0" height="0" rx="3" id="ex-in4" class="c-sky ex-bar" tabindex="0" role="slider" aria-label="feature 5" data-i="4"/><rect x="241.0" y="70" width="43.0" height="260" class="ex-hit" data-i="4"/><text x="262.5" y="0.0" class="svg-mono" font-size="12" text-anchor="middle" font-weight="400" id="ex-int4"></text><rect x="290.0" y="0" width="35.0" height="0" rx="3" id="ex-in5" class="c-sky ex-bar" tabindex="0" role="slider" aria-label="feature 6" data-i="5"/><rect x="286.0" y="70" width="43.0" height="260" class="ex-hit" data-i="5"/><text x="307.5" y="0.0" class="svg-mono" font-size="12" text-anchor="middle" font-weight="400" id="ex-int5"></text><text x="565.0" y="30.0" class="svg-text" font-size="15.5" text-anchor="middle" font-weight="600" >LayerNorm(x)</text><line x1="430" y1="300.0" x2="700" y2="300.0" class="a-grid"/><text x="422.0" y="304.5" class="svg-soft" font-size="12" text-anchor="end" font-weight="400" >−2</text><line x1="430" y1="250.0" x2="700" y2="250.0" class="a-grid"/><text x="422.0" y="254.5" class="svg-soft" font-size="12" text-anchor="end" font-weight="400" >−1</text><line x1="430" y1="200.0" x2="700" y2="200.0" class="a-grid"/><text x="422.0" y="204.5" class="svg-soft" font-size="12" text-anchor="end" font-weight="400" >0</text><line x1="430" y1="150.0" x2="700" y2="150.0" class="a-grid"/><text x="422.0" y="154.5" class="svg-soft" font-size="12" text-anchor="end" font-weight="400" >1</text><line x1="430" y1="100.0" x2="700" y2="100.0" class="a-grid"/><text x="422.0" y="104.5" class="svg-soft" font-size="12" text-anchor="end" font-weight="400" >2</text><line x1="430" y1="200.0" x2="700" y2="200.0" class="a-line"/><rect x="435.0" y="0" width="35.0" height="0" rx="3" class="c-sky" id="ex-ln0"/><text x="452.5" y="0.0" class="svg-mono" font-size="12" text-anchor="middle" font-weight="400" id="ex-lnt0"></text><rect x="480.0" y="0" width="35.0" height="0" rx="3" class="c-sky" id="ex-ln1"/><text x="497.5" y="0.0" class="svg-mono" font-size="12" text-anchor="middle" font-weight="400" id="ex-lnt1"></text><rect x="525.0" y="0" width="35.0" height="0" rx="3" class="c-sky" id="ex-ln2"/><text x="542.5" y="0.0" class="svg-mono" font-size="12" text-anchor="middle" font-weight="400" id="ex-lnt2"></text><rect x="570.0" y="0" width="35.0" height="0" rx="3" class="c-sky" id="ex-ln3"/><text x="587.5" y="0.0" class="svg-mono" font-size="12" text-anchor="middle" font-weight="400" id="ex-lnt3"></text><rect x="615.0" y="0" width="35.0" height="0" rx="3" class="c-sky" id="ex-ln4"/><text x="632.5" y="0.0" class="svg-mono" font-size="12" text-anchor="middle" font-weight="400" id="ex-lnt4"></text><rect x="660.0" y="0" width="35.0" height="0" rx="3" class="c-sky" id="ex-ln5"/><text x="677.5" y="0.0" class="svg-mono" font-size="12" text-anchor="middle" font-weight="400" id="ex-lnt5"></text><text x="925.0" y="30.0" class="svg-text" font-size="15.5" text-anchor="middle" font-weight="600" >RMSNorm(x)</text><line x1="790" y1="300.0" x2="1060" y2="300.0" class="a-grid"/><text x="782.0" y="304.5" class="svg-soft" font-size="12" text-anchor="end" font-weight="400" >−2</text><line x1="790" y1="250.0" x2="1060" y2="250.0" class="a-grid"/><text x="782.0" y="254.5" class="svg-soft" font-size="12" text-anchor="end" font-weight="400" >−1</text><line x1="790" y1="200.0" x2="1060" y2="200.0" class="a-grid"/><text x="782.0" y="204.5" class="svg-soft" font-size="12" text-anchor="end" font-weight="400" >0</text><line x1="790" y1="150.0" x2="1060" y2="150.0" class="a-grid"/><text x="782.0" y="154.5" class="svg-soft" font-size="12" text-anchor="end" font-weight="400" >1</text><line x1="790" y1="100.0" x2="1060" y2="100.0" class="a-grid"/><text x="782.0" y="104.5" class="svg-soft" font-size="12" text-anchor="end" font-weight="400" >2</text><line x1="790" y1="200.0" x2="1060" y2="200.0" class="a-line"/><rect x="795.0" y="0" width="35.0" height="0" rx="3" class="c-sky" id="ex-rms0"/><text x="812.5" y="0.0" class="svg-mono" font-size="12" text-anchor="middle" font-weight="400" id="ex-rmst0"></text><rect x="840.0" y="0" width="35.0" height="0" rx="3" class="c-sky" id="ex-rms1"/><text x="857.5" y="0.0" class="svg-mono" font-size="12" text-anchor="middle" font-weight="400" id="ex-rmst1"></text><rect x="885.0" y="0" width="35.0" height="0" rx="3" class="c-sky" id="ex-rms2"/><text x="902.5" y="0.0" class="svg-mono" font-size="12" text-anchor="middle" font-weight="400" id="ex-rmst2"></text><rect x="930.0" y="0" width="35.0" height="0" rx="3" class="c-sky" id="ex-rms3"/><text x="947.5" y="0.0" class="svg-mono" font-size="12" text-anchor="middle" font-weight="400" id="ex-rmst3"></text><rect x="975.0" y="0" width="35.0" height="0" rx="3" class="c-sky" id="ex-rms4"/><text x="992.5" y="0.0" class="svg-mono" font-size="12" text-anchor="middle" font-weight="400" id="ex-rmst4"></text><rect x="1020.0" y="0" width="35.0" height="0" rx="3" class="c-sky" id="ex-rms5"/><text x="1037.5" y="0.0" class="svg-mono" font-size="12" text-anchor="middle" font-weight="400" id="ex-rmst5"></text><text x="565.0" y="360.0" class="svg-faint" font-size="12.5" text-anchor="middle" font-weight="400" >subtract mean, divide by std</text><text x="925.0" y="360.0" class="svg-faint" font-size="12.5" text-anchor="middle" font-weight="400" >divide by RMS only</text><text x="195.0" y="360.0" class="svg-faint" font-size="12.5" text-anchor="middle" font-weight="400" >dashed line: the mean</text></svg>
+    <div class="wctl"><div class="grp"><button type="button" data-ex="mul2">× 2</button><button type="button" data-ex="div2">÷ 2</button><button type="button" data-ex="add1">+ 1 to all</button><button type="button" data-ex="sub1">− 1 to all</button><button type="button" data-ex="flat">make all equal</button><button type="button" data-ex="reset">Reset</button></div></div>
+    <div class="readout" id="ex-read"></div>
+    <figcaption><b>One token with 6 features, normalised live in your browser.</b> Press "× 2" a few times and neither output moves: both norms ignore the overall size. Press "+ 1 to all" and only RMSNorm changes, because only LayerNorm removes the mean. Press "make all equal" to see the ε case: LayerNorm outputs all zeros, while RMSNorm outputs all ones. Bars that leave the input chart are drawn cut off, but their true values are used. If you halve the vector many times, its numbers become so small that ε is no longer tiny next to the variance, and both outputs shrink: that is ε at work.</figcaption>
+  </figure>
+
+  <h2><span class="no">06</span>Where the norms sit: pre-norm and post-norm</h2>
+  <p>A Transformer block has two <strong>sub-layers</strong>: attention (tokens share information) and the MLP, also called the feed-forward block (each token is processed on its own, <a href="16-feed-forward-gelu-swiglu.html">topic 16</a>). Each sub-layer's result is added back to the token's vector. The question is where the norm goes relative to that addition. There are two answers.</p>
+  <figure class="fig">
+    <svg viewBox="0 0 1100 520" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Post-norm: x goes through the sub-layer, is added to x, then normalised. Pre-norm: a copy of x is normalised and goes through the sub-layer, and the result is added to the untouched x. Right: GPT-2 small stack with ln_1, ln_2 in each of 12 blocks and ln_f at the end."><defs><marker id="plm" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="currentColor" class="svg-faint"/></marker></defs><text x="180.0" y="30.0" class="svg-text" font-size="17" text-anchor="middle" font-weight="600" >Post-norm</text><text x="180.0" y="52.0" class="svg-soft" font-size="13" text-anchor="middle" font-weight="400" >original Transformer (2017)</text><text x="180.0" y="470.0" class="svg-mono" font-size="14" text-anchor="middle" font-weight="400" >x ← Norm(x + Sublayer(x))</text><text x="180.0" y="494.0" class="svg-faint" font-size="12.5" text-anchor="middle" font-weight="400" >the main path goes through a norm</text><text x="180.0" y="436.0" class="svg-mono" font-size="15" text-anchor="middle" font-weight="600" >x</text><path d="M180 418 V324" class="a-line" stroke-width="1.8" marker-end="url(#plm)" /><rect x="105.0" y="278.0" width="150.0" height="44.0" rx="8" class="c-sky" /><text x="180.0" y="300.0" class="svg-text" font-size="14" text-anchor="middle" font-weight="600" >Sublayer</text><text x="180.0" y="317.0" class="svg-soft" font-size="12" text-anchor="middle" font-weight="400" >attention or MLP</text><path d="M180 276 V227" class="a-line" stroke-width="1.8" marker-end="url(#plm)" /><path d="M180 400 H70 V210 H163" class="a-line" stroke-width="1.8" marker-end="url(#plm)"/><circle cx="180" cy="210" r="15" class="c-cell"/><text x="180.0" y="216.0" class="svg-text" font-size="19" text-anchor="middle" font-weight="600" >+</text><path d="M180 195 V160" class="a-line" stroke-width="1.8" marker-end="url(#plm)" /><rect x="105.0" y="121.0" width="150.0" height="38.0" rx="8" class="c-peach" /><text x="180.0" y="145.0" class="svg-text" font-size="14" text-anchor="middle" font-weight="600" >Norm</text><path d="M180 121 V86" class="a-line" stroke-width="1.8" marker-end="url(#plm)" /><text x="180.0" y="80.0" class="svg-soft" font-size="13" text-anchor="middle" font-weight="400" >to next sub-layer</text><line x1="370" y1="20" x2="370" y2="500" class="a-grid" stroke-width="1.5"/><text x="540.0" y="30.0" class="svg-text" font-size="17" text-anchor="middle" font-weight="600" >Pre-norm</text><text x="540.0" y="52.0" class="svg-soft" font-size="13" text-anchor="middle" font-weight="400" >GPT-2, Llama, most modern LLMs</text><text x="540.0" y="470.0" class="svg-mono" font-size="14" text-anchor="middle" font-weight="400" >x ← x + Sublayer(Norm(x))</text><text x="540.0" y="494.0" class="svg-faint" font-size="12.5" text-anchor="middle" font-weight="400" >the main path is only additions</text><path d="M450 418 V90" class="hw"/><text x="450.0" y="436.0" class="svg-mono" font-size="15" text-anchor="middle" font-weight="600" >x</text><path d="M450 400 H590 V353" class="a-line" stroke-width="1.8" marker-end="url(#plm)"/><rect x="515.0" y="311.0" width="150.0" height="38.0" rx="8" class="c-peach" /><text x="590.0" y="335.0" class="svg-text" font-size="14" text-anchor="middle" font-weight="600" >Norm</text><path d="M590 311 V266" class="a-line" stroke-width="1.8" marker-end="url(#plm)" /><rect x="515.0" y="218.0" width="150.0" height="44.0" rx="8" class="c-sky" /><text x="590.0" y="240.0" class="svg-text" font-size="14" text-anchor="middle" font-weight="600" >Sublayer</text><text x="590.0" y="257.0" class="svg-soft" font-size="12" text-anchor="middle" font-weight="400" >attention or MLP</text><path d="M590 218 V150 H469" class="a-line" stroke-width="1.8" marker-end="url(#plm)"/><circle cx="450" cy="150" r="15" class="c-cell"/><text x="450.0" y="156.0" class="svg-text" font-size="19" text-anchor="middle" font-weight="600" >+</text><path d="M450 135 V86" class="a-line" stroke-width="1.8" marker-end="url(#plm)" /><text x="450.0" y="80.0" class="svg-soft" font-size="13" text-anchor="middle" font-weight="400" >to next sub-layer</text><text x="436.0" y="330.0" class="t-mint svg-text" font-size="13" text-anchor="end" font-weight="600" >main path</text><text x="436.0" y="348.0" class="svg-soft" font-size="12.5" text-anchor="end" font-weight="400" >(the residual</text><text x="436.0" y="364.0" class="svg-soft" font-size="12.5" text-anchor="end" font-weight="400" >stream)</text><line x1="735" y1="20" x2="735" y2="500" class="a-grid" stroke-width="1.5"/><text x="918.0" y="30.0" class="svg-text" font-size="17" text-anchor="middle" font-weight="600" >GPT-2 small, whole model</text><text x="918.0" y="52.0" class="svg-soft" font-size="13" text-anchor="middle" font-weight="400" >pre-norm, 25 LayerNorms</text><rect x="778.0" y="266.0" width="280.0" height="130.0" rx="10" class="c-butter" /><text x="1046.0" y="286.0" class="t-butter svg-text" font-size="13.5" text-anchor="end" font-weight="600" >× 12 blocks</text><rect x="808.0" y="423.0" width="220.0" height="34.0" rx="7" class="c-cell" /><text x="918.0" y="445.0" class="svg-text" font-size="13.5" text-anchor="middle" font-weight="400" >token + position embedding</text><rect x="800.0" y="343.0" width="236.0" height="34.0" rx="7" class="c-sky" /><text x="918.0" y="365.0" class="svg-mono" font-size="13.5" text-anchor="middle" font-weight="400" >ln_1 → attention → +</text><rect x="800.0" y="301.0" width="236.0" height="34.0" rx="7" class="c-sky" /><text x="918.0" y="323.0" class="svg-mono" font-size="13.5" text-anchor="middle" font-weight="400" >ln_2 → MLP → +</text><rect x="808.0" y="183.0" width="220.0" height="34.0" rx="7" class="c-mint" /><text x="918.0" y="205.0" class="svg-mono" font-size="13.5" text-anchor="middle" font-weight="600" >ln_f</text><rect x="808.0" y="113.0" width="220.0" height="34.0" rx="7" class="c-cell" /><text x="918.0" y="135.0" class="svg-text" font-size="13.5" text-anchor="middle" font-weight="400" >LM head → logits</text><path d="M918 422 V380" class="a-line" stroke-width="1.8" marker-end="url(#plm)" /><path d="M918 342 V338" class="a-line" stroke-width="1.8" marker-end="url(#plm)" /><path d="M918 266 V220" class="a-line" stroke-width="1.8" marker-end="url(#plm)" /><path d="M918 182 V150" class="a-line" stroke-width="1.8" marker-end="url(#plm)" /><text x="928.0" y="240.0" class="svg-faint" font-size="12.5" text-anchor="start" font-weight="400" >stream after block 12</text><text x="918.0" y="470.0" class="svg-mono" font-size="13" text-anchor="middle" font-weight="400" >golden hidden.12 = after ln_f</text><text x="918.0" y="494.0" class="svg-faint" font-size="12.5" text-anchor="middle" font-weight="400" >hidden.1 … hidden.11 = raw stream</text></svg>
+    <figcaption><b>Same pieces, different order.</b> In post-norm, the norm sits on the main path after the addition, so the whole vector is renormalised after every sub-layer. In pre-norm, the norm only touches the copy that goes into the sub-layer; the main path (green) is a straight line made only of additions. GPT-2 and Llama are pre-norm, and so they need one last norm at the very end.</figcaption>
+  </figure>
+  <ul>
+    <li><strong>Post-norm</strong> is what the original 2017 Transformer used: <code>x = LayerNorm(x + Sublayer(x))</code>.</li>
+    <li><strong>Pre-norm</strong> is what GPT-2 and almost every modern LLM use: <code>x = x + Sublayer(LayerNorm(x))</code>. The GPT-2 paper says layer normalization "was moved to the input of each sub-block".</li>
+    <li><strong>Why pre-norm won:</strong> it trains more reliably in deep stacks. Xiong et al. (2020) showed that post-norm has very large gradients near the output at the start of training, so it needs a careful learning-rate warm-up; pre-norm trains well without one. In simple words, the straight main path lets the training signal flow from the last layer to the first without being squeezed by a norm at every step.</li>
+  </ul>
+  <p>Pre-norm has a consequence that you have already seen. The main path is never normalised, so it is free to grow: that growth is exactly the drift in section 01. The sub-layers don't mind, because each one reads a normalised copy. But the LM head at the end would see a vector of whatever size it happened to reach. So GPT-2 adds one <strong>final LayerNorm</strong>, <code>ln_f</code>, after the last block and before the LM head. The GPT-2 paper describes it as an additional layer normalization after the final self-attention block. Llama does the same with <code>model.norm</code>.</p>
+  <div class="stats">
+    <div class="stat sky"><div class="v">25</div><div class="k">LayerNorms in GPT-2 small: <code>ln_1</code> and <code>ln_2</code> in each of the 12 blocks, plus <code>ln_f</code>.</div></div>
+    <div class="stat mint"><div class="v">65</div><div class="k">RMSNorms in Llama 3 8B: <code>input_layernorm</code> and <code>post_attention_layernorm</code> in each of the 32 layers, plus <code>model.norm</code>.</div></div>
+    <div class="stat butter"><div class="v">38,400</div><div class="k">parameters in all of GPT-2's norms (25 × 2 × 768): 0.03% of its 124 M.</div></div>
+  </div>
+
+  <div class="blk sage">
+    <span class="tag">In your engine</span>
+    <ul>
+      <li><strong>Tensors.</strong> In GPT-2's <code>model.safetensors</code>, each block has <code>h.{i}.ln_1.weight</code>, <code>h.{i}.ln_1.bias</code>, <code>h.{i}.ln_2.weight</code> and <code>h.{i}.ln_2.bias</code>, all FP32 with shape <code>(768,)</code>. The final norm is <code>ln_f.weight</code> and <code>ln_f.bias</code>, also <code>(768,)</code>. Read ε from <code>layer_norm_epsilon</code> (1e-05) in <code>config.json</code>.</li>
+      <li><strong>Order inside a block.</strong> Keep the incoming vector as <code>residual</code>. Compute <code>ln_1(residual)</code>, run attention on that, and add the result to <code>residual</code>. Then compute <code>ln_2</code> of the new vector, run the MLP, and add again. The norms only ever produce the sub-layer's <em>input</em>; never overwrite the stream with a normalised copy.</li>
+      <li><strong>What the golden file checks.</strong> <code>hidden.0</code> to <code>hidden.11</code> are the raw stream before the norms (the embedding output, then the output after 1, 2, … 11 blocks, which in the weights file are <code>h.0</code> to <code>h.10</code>). But <code>hidden.12</code> is <strong>after <code>ln_f</code></strong>: Hugging Face applies <code>ln_f</code> before it records the last hidden state. So to match <code>hidden.12</code>, run block 12 <em>and</em> <code>ln_f</code>. That is why "How" drops at the last point of section 01's chart.</li>
+      <li><strong>The classic bug to watch for</strong> is forgetting <code>ln_f</code>. Blocks 1 to 11 will match perfectly, then <code>hidden.12</code> and the logits will be far off.</li>
+    </ul>
+  </div>
+
+  <h2><span class="no">07</span>What a norm costs</h2>
+  <p>For one token, LayerNorm reads d numbers, does a handful of operations on each (add for the mean, subtract, square, add for the variance, multiply, multiply by γ, add β), and writes d numbers. That is roughly 8 FLOPs per number, or about 6,000 FLOPs for GPT-2's 768. The matmul that comes right after <code>ln_1</code> (the attention projection, 768 × 2,304 weights) does 3.5 million FLOPs per token. So the norm's math is about 0.2% of its neighbour's.</p>
+  <ul>
+    <li><strong>It is memory-bound.</strong> Like every element-wise op in <a href="03-neural-network-forward-pass.html">topic 3</a>, it does about 1 FLOP per byte, far below what a GPU needs to keep its math units busy. Its time is set by reading and writing the vector: 16 KiB per token for Llama 3 8B in BF16 (4,096 numbers in, 4,096 out, 2 bytes each).</li>
+    <li><strong>It needs reductions.</strong> The mean and the variance each add up all d numbers. A GPU kernel splits that sum across many threads and combines the partial sums (a tree reduction). LayerNorm needs the mean before it can compute the variance, which is two passes over the data. Fast kernels compute both in one pass with Welford's method, a running update of mean and variance that stays accurate. RMSNorm needs only one sum, which is one reason it is cheaper.</li>
+    <li><strong>Engines fuse it.</strong> In pre-norm, the residual add is immediately followed by the next norm, so engines do both in one kernel. vLLM's <code>fused_add_rms_norm</code> adds the sub-layer output to the stream and normalises the result in one trip through memory. Norms are also fused into the next matmul's input, or into a quantization step.</li>
+    <li><strong>In decode, launches matter more than bytes.</strong> One token's norm is so small that the fixed cost of launching a kernel is larger than the work, which is another reason to fuse (<a href="03-neural-network-forward-pass.html">topic 3</a>).</li>
+  </ul>
+  <div class="blk mint">
+    <span class="tag">Engineer's view</span>
+    <p>Norms are never the bottleneck of a model, but they are a common source of mismatches between your engine and the reference. A wrong norm gives no error and no NaN, just numbers that are slightly off and drift further with each layer. Check them first when <code>hidden.1</code> doesn't match.</p>
+  </div>
+
+  <h2><span class="no">08</span>Classic bugs, measured</h2>
+  <p>Each bug below was run on a real vector: GPT-2's hidden state for the token " are" after block 11, all 768 numbers, taken from the golden file (mean 0.28, variance 107.8). The reference is a careful FP64 LayerNorm with γ = 1, β = 0. The last column is the largest error on any of the 768 outputs.</p>
+  <table class="tbl">
+    <tr><th>Bug</th><th>What goes wrong</th><th class="num">Max error</th></tr>
+    <tr><td>Variance with N − 1 instead of N</td><td>Every output is multiplied by √(767/768) = 0.99935. NumPy's <code>np.var</code> divides by N by default, but <code>torch.var</code> divides by N − 1 by default. PyTorch's <code>LayerNorm</code> itself uses N, its docs say the "biased estimator".</td><td class="num">0.0096</td></tr>
+    <tr><td>ε outside the square root: <code>(x − μ) / (σ + ε)</code></td><td>Tiny here, because σ ≈ 10.4 is much bigger than ε. But for a vector with tiny variance, √ε = 0.0032 and ε = 0.00001 differ 316 times, so the output can be hundreds of times off. It also breaks bit-exact matching.</td><td class="num">0.000014</td></tr>
+    <tr class="hl"><td>Sums done in BF16</td><td>Adding the 768 numbers one by one in BF16, which keeps only 2 to 3 significant digits, gives a variance of 99.5 instead of 107.8. The same sums in FP32 give an error of 0.0000005.</td><td class="num">0.65</td></tr>
+    <tr><td>No ε at all</td><td>Any row whose numbers are all equal (zero padding, for example) becomes 0 / 0 = NaN, and the NaN spreads to every later layer.</td><td class="num">NaN</td></tr>
+    <tr><td>Forgetting <code>ln_f</code></td><td>The LM head reads the raw stream, whose RMS was about 9 to 112 after block 11 in our example, instead of a controlled size. <code>hidden.12</code> and the logits don't match.</td><td class="num">large</td></tr>
+  </table>
+  <ul>
+    <li><strong>Precision rule:</strong> even when the model runs in BF16, upcast to FP32 for the mean and variance. Hugging Face's <code>LlamaRMSNorm</code> converts the input to FP32, normalises, converts back to the input's dtype, and only then multiplies by the weight. To match it bit for bit, copy that order.</li>
+    <li><strong>Watch for model-specific twists.</strong> Gemma's RMSNorm multiplies by <code>(1 + weight)</code> instead of <code>weight</code>, so its weight starts at 0 instead of 1 and the stored values mean something different. Loading Gemma with Llama's norm code gives garbage without any error.</li>
+    <li><strong>Read ε from the config, every time.</strong> GPT-2 uses <code>layer_norm_epsilon: 1e-05</code>, and Llama 3 8B uses <code>rms_norm_eps: 1e-05</code>. Hugging Face's <code>LlamaRMSNorm</code> class defaults to 1e-6 when no value is passed, so the config is the source of truth, not the code default.</li>
+  </ul>
+
+  <h2><span class="no">09</span>Engineer's checklist</h2>
+  <div class="pair">
+    <div class="blk mint">
+      <span class="tag">Do this</span>
+      <ul>
+        <li>Normalise along the <strong>last axis</strong> (the features), one mean and variance per token, kept as <code>(T, 1)</code> so they broadcast.</li>
+        <li>Divide the variance by N, put ε <strong>inside</strong> the square root, and read ε from the config.</li>
+        <li>Accumulate the sums in FP32, even for BF16 or FP16 models.</li>
+        <li>In pre-norm blocks, feed the normalised copy to the sub-layer and add the sub-layer's output to the <strong>un-normalised</strong> stream.</li>
+        <li>Apply the final norm (<code>ln_f</code> or <code>model.norm</code>) before the LM head.</li>
+        <li>Fuse the residual add with the next norm once your engine is correct.</li>
+      </ul>
+    </div>
+    <div class="blk peach">
+      <span class="tag">Common mistakes</span>
+      <ul>
+        <li>Using a library variance that defaults to N − 1 (<code>torch.var</code>).</li>
+        <li>Writing <code>(x − μ) / (σ + ε)</code> instead of <code>(x − μ) / √(σ² + ε)</code>.</li>
+        <li>Normalising across tokens (axis 0) instead of across features.</li>
+        <li>Forgetting <code>ln_f</code>, or applying it to <code>hidden.11</code> instead of after the last block (<code>h.11</code>).</li>
+        <li>Loading Llama's norm without a bias and then expecting a <code>.bias</code> tensor (there isn't one), or the reverse for GPT-2.</li>
+        <li>Treating Gemma's <code>(1 + weight)</code> norm as a Llama norm.</li>
+      </ul>
+    </div>
+  </div>
+  <div class="blk sky">
+    <span class="tag">Say it in an interview</span>
+    <ul>
+      <li>"LayerNorm normalises each token across its features: subtract the mean, divide by √(variance + ε), then a learned scale and shift. RMSNorm drops the mean and the shift and just divides by the RMS. It is one reduction instead of two, and it works as well."</li>
+      <li>"Modern LLMs are pre-norm: x + f(norm(x)). The residual stream itself is never normalised, which is why it grows with depth and why there is a final norm before the LM head."</li>
+      <li>"Norms are memory-bound and tiny in FLOPs, so we fuse them with the residual add. The reductions must run in FP32; a BF16 variance can be off by several percent."</li>
+    </ul>
+  </div>
+
+  <div class="next">
+    <a href="14-rope.html">← Previous<b>14 · RoPE (rotary position embeddings)</b></a>
+    <a href="16-feed-forward-gelu-swiglu.html" style="text-align:right">Next<b>16 · Feed-forward block: GELU, SwiGLU</b></a>
+  </div>
+</div>
+<script src="../assets/site.js?v=1"></script>
+<script>
+(function () {
+  var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  // ---------- step-through
+  var S = [{"cap": "Start with one token's vector, <b>x = [1, 2, 3, 6]</b>. Its numbers are not centred on 0, and they are spread out. LayerNorm will fix both.", "title": "x: one token's vector", "s": [null, null, null], "bars": [1.0, 2.0, 3.0, 6.0], "labs": ["1", "2", "3", "6"], "mean": false, "below": ["", "", "", ""], "side": ["", ""]}, {"cap": "<b>Step 1: the mean.</b> Add the four numbers and divide by 4: (1 + 2 + 3 + 6) / 4 = <b>3</b>. The dashed line is the vector's centre.", "title": "x, with its mean", "s": ["3", null, null], "bars": [1.0, 2.0, 3.0, 6.0], "labs": ["1", "2", "3", "6"], "mean": true, "below": ["", "", "", ""], "side": ["", ""]}, {"cap": "<b>Step 2: subtract the mean.</b> Every number moves down by 3, giving <b>[−2, −1, 0, 3]</b>. The vector is now centred on 0, but its spread is unchanged.", "title": "x − μ", "s": ["3", null, null], "bars": [-2.0, -1.0, 0.0, 3.0], "labs": ["−2", "−1", "0", "3"], "mean": false, "below": ["", "", "", ""], "side": ["", ""]}, {"cap": "<b>Step 3: the variance.</b> Square each centred number: [4, 1, 0, 9]. Their average, 14 / 4 = <b>3.5</b>, is the variance: how spread out the numbers are. We divide by N = 4, not by 3.", "title": "x − μ, squared below each bar", "s": ["3", "3.5", null], "bars": [-2.0, -1.0, 0.0, 3.0], "labs": ["−2", "−1", "0", "3"], "mean": false, "below": ["(−2)² = 4", "(−1)² = 1", "(0)² = 0", "(3)² = 9"], "side": ["", ""]}, {"cap": "<b>Step 4: the standard deviation.</b> Add ε = 0.00001 and take the square root: √3.50001 = <b>1.8708</b>. The ε only matters when the variance is close to 0; it stops a divide by zero.", "title": "x − μ, about to be divided", "s": ["3", "3.5", "1.8708"], "bars": [-2.0, -1.0, 0.0, 3.0], "labs": ["−2", "−1", "0", "3"], "mean": false, "below": ["", "", "", ""], "side": ["", ""]}, {"cap": "<b>Step 5: divide.</b> Every number is divided by 1.8708: <b>[−1.0690, −0.5345, 0, 1.6036]</b>. Now the mean is 0 and the variance is 1. This is the standard vector. Its size no longer depends on the input's size.", "title": "(x − μ) / √(σ² + ε)", "s": ["3", "3.5", "1.8708"], "bars": [-1.069043, -0.534522, 0.0, 1.603565], "labs": ["−1.0690", "−0.5345", "0", "1.6036"], "mean": false, "below": ["", "", "", ""], "side": ["mean of the bars now: 0", "variance of the bars now: 1.0000"]}, {"cap": "<b>Step 6: scale by γ.</b> The model multiplies each feature by its own learned number, γ = [1, 0.5, 2, 1]. The second feature is halved: <b>[−1.0690, −0.2673, 0, 1.6036]</b>. (Feature 3 is 0, so doubling it changes nothing.)", "title": "× γ (the learned weight)", "s": ["3", "3.5", "1.8708"], "bars": [-1.069043, -0.267261, 0.0, 1.603565], "labs": ["−1.0690", "−0.2673", "0", "1.6036"], "mean": false, "below": ["× 1", "× 0.5", "× 2", "× 1"], "side": ["", ""]}, {"cap": "<b>Step 7: shift by β.</b> Finally, add each feature's learned offset, β = [0, 0.1, 0, −0.5]: <b>[−1.0690, −0.1673, 0, 1.1036]</b>. This is what attention (or the MLP) reads. In GPT-2, γ and β are <code>ln_1.weight</code> and <code>ln_1.bias</code>, 768 numbers each.", "title": "+ β (the learned bias): the output", "s": ["3", "3.5", "1.8708"], "bars": [-1.069043, -0.167261, 0.0, 1.103565], "labs": ["−1.0690", "−0.1673", "0", "1.1036"], "mean": false, "below": ["+ 0", "+ 0.1", "+ 0", "− 0.5"], "side": ["", ""]}], G = {"top": 40, "bot": 330, "lo": -2.5, "hi": 6.5};
+  var k = 0, cur = S[0].bars.slice(), playing = null, anim = null;
+  function sy(v) { return G.bot - (v - G.lo) / (G.hi - G.lo) * (G.bot - G.top); }
+  function $(id) { return document.getElementById(id); }
+  function drawBars(vals, labs) {
+    for (var i = 0; i < 4; i++) {
+      var v = vals[i], r = $('ls-b' + i), t = $('ls-v' + i);
+      var y0 = sy(0), y = sy(v);
+      r.setAttribute('y', Math.min(y, y0).toFixed(1));
+      r.setAttribute('height', Math.max(Math.abs(y0 - y), 1).toFixed(1));
+      r.setAttribute('class', v < 0 ? 'c-peach' : 'c-sky');
+      t.setAttribute('y', (v >= 0 ? y - 9 : y + 20).toFixed(1));
+      if (labs) t.textContent = labs[i];
+    }
+  }
+  function show(n) {
+    var st = S[n], from = cur.slice(), to = st.bars;
+    k = n;
+    $('ls-cap').innerHTML = st.cap;
+    $('ls-no').textContent = 'step ' + n + ' of ' + (S.length - 1);
+    $('ls-title').textContent = st.title;
+    $('ls-mean').setAttribute('opacity', st.mean ? 1 : 0);
+    $('ls-meanlab').setAttribute('opacity', st.mean ? 1 : 0);
+    for (var j = 0; j < 3; j++) {
+      $('ls-s' + j).textContent = st.s[j] === null ? '?' : st.s[j];
+      $('ls-s' + j + '-box').setAttribute('class', st.s[j] === null ? 'c-cell' : 'c-butter');
+    }
+    for (var i = 0; i < 4; i++) $('ls-p' + i).textContent = st.below[i];
+    $('ls-side1').textContent = st.side[0]; $('ls-side2').textContent = st.side[1];
+    $('ls-prev').disabled = n === 0; $('ls-next').disabled = n === S.length - 1;
+    if (anim) cancelAnimationFrame(anim);
+    if (reduce) { cur = to.slice(); drawBars(cur, st.labs); return; }
+    var t0 = null;
+    for (var q = 0; q < 4; q++) $('ls-v' + q).textContent = st.labs[q];
+    function frame(ts) {
+      if (t0 === null) t0 = ts;
+      var p = Math.min((ts - t0) / 450, 1), e = p < 0.5 ? 2 * p * p : 1 - Math.pow(-2 * p + 2, 2) / 2;
+      cur = from.map(function (a, i) { return a + (to[i] - a) * e; });
+      drawBars(cur, null);
+      if (p < 1) anim = requestAnimationFrame(frame); else { cur = to.slice(); drawBars(cur, st.labs); }
+    }
+    anim = requestAnimationFrame(frame);
+    var mine = n;
+    setTimeout(function () { if (k === mine) { cur = to.slice(); drawBars(cur, st.labs); } }, 700);   // in case frames are paused (background tab)
+  }
+  function stop() { if (playing) { clearInterval(playing); playing = null; $('ls-play').textContent = 'Play'; } }
+  $('ls-next').onclick = function () { stop(); if (k < S.length - 1) show(k + 1); };
+  $('ls-prev').onclick = function () { stop(); if (k > 0) show(k - 1); };
+  $('ls-reset').onclick = function () { stop(); show(0); };
+  $('ls-play').onclick = function () {
+    if (playing) { stop(); return; }
+    if (k === S.length - 1) show(0);
+    $('ls-play').textContent = 'Pause';
+    playing = setInterval(function () { if (k < S.length - 1) show(k + 1); if (k === S.length - 1) stop(); }, 2600);
+  };
+  drawBars(cur, S[0].labs); show(0);
+
+  // ---------- explorer
+  var E = {"top": 70, "bot": 330, "inlo": -4.0, "inhi": 4.0, "outlo": -2.6, "outhi": 2.6, "init": [0.8, -0.4, 1.6, 0.2, -1.2, 2.0]}, x = E.init.slice(), EPS = 1e-5;
+  var svg = $('ex-svg');
+  function ys(v, lo, hi) { return E.bot - (v - lo) / (hi - lo) * (E.bot - E.top); }
+  function fmt(v) {
+    var a = Math.abs(v), s;
+    if (a === 0) s = '0.00'; else if (a < 0.01) s = v.toPrecision(2); else if (a >= 100) s = v.toFixed(0); else s = v.toFixed(2);
+    return s.replace('-', '−');
+  }
+  function setBar(key, i, v, lo, hi) {
+    var r = $('ex-' + key + i), t = $('ex-' + key + 't' + i);
+    var vc = Math.max(lo, Math.min(hi, v));
+    var y0 = ys(0, lo, hi), y = ys(vc, lo, hi);
+    r.setAttribute('y', Math.min(y, y0).toFixed(1));
+    r.setAttribute('height', Math.max(Math.abs(y0 - y), 1).toFixed(1));
+    var base = v < 0 ? 'c-peach' : 'c-sky';
+    r.setAttribute('class', key === 'in' ? base + ' ex-bar' : base);
+    if (key === 'in') r.setAttribute('aria-valuenow', v.toFixed(2));
+    t.setAttribute('y', (v >= 0 ? y - 7 : y + 17).toFixed(1));
+    t.textContent = fmt(v);
+  }
+  function render() {
+    var n = x.length, mu = 0, i;
+    for (i = 0; i < n; i++) mu += x[i];
+    mu /= n;
+    var vr = 0, ms = 0;
+    for (i = 0; i < n; i++) { vr += (x[i] - mu) * (x[i] - mu); ms += x[i] * x[i]; }
+    vr /= n; ms /= n;
+    var sd = Math.sqrt(vr + EPS), rms = Math.sqrt(ms + EPS);
+    for (i = 0; i < n; i++) {
+      setBar('in', i, x[i], E.inlo, E.inhi);
+      setBar('ln', i, (x[i] - mu) / sd, E.outlo, E.outhi);
+      setBar('rms', i, x[i] / rms, E.outlo, E.outhi);
+    }
+    var ml = $('ex-meanline'), yy = ys(Math.max(E.inlo, Math.min(E.inhi, mu)), E.inlo, E.inhi).toFixed(1);
+    ml.setAttribute('y1', yy); ml.setAttribute('y2', yy);
+    $('ex-read').innerHTML = 'input: mean <b>' + fmt(mu) + '</b> · std <b>' + fmt(Math.sqrt(vr)) + '</b> · RMS <b>' + fmt(Math.sqrt(ms)) +
+      '</b> &nbsp;→&nbsp; LayerNorm divides (x − ' + fmt(mu) + ') by ' + fmt(sd) + '; RMSNorm divides x by ' + fmt(rms);
+  }
+  function clamp(v) { return Math.round(Math.max(E.inlo, Math.min(E.inhi, v)) * 100) / 100; }
+  var drag = null;
+  function valAt(evt) {
+    var pt = svg.createSVGPoint(); pt.x = evt.clientX; pt.y = evt.clientY;
+    var p = pt.matrixTransform(svg.getScreenCTM().inverse());
+    return E.inlo + (E.bot - p.y) / (E.bot - E.top) * (E.inhi - E.inlo);
+  }
+  svg.addEventListener('pointerdown', function (e) {
+    var i = e.target.getAttribute('data-i'); if (i === null) return;
+    drag = +i; x[drag] = clamp(valAt(e)); render(); e.preventDefault();
+    try { svg.setPointerCapture(e.pointerId); } catch (err) {}
+  });
+  svg.addEventListener('pointermove', function (e) { if (drag === null) return; x[drag] = clamp(valAt(e)); render(); });
+  function end() { drag = null; }
+  svg.addEventListener('pointerup', end); svg.addEventListener('pointercancel', end);
+  svg.addEventListener('keydown', function (e) {
+    var i = e.target.getAttribute('data-i'); if (i === null) return;
+    if (e.key === 'ArrowUp') x[+i] = clamp(x[+i] + 0.1); else if (e.key === 'ArrowDown') x[+i] = clamp(x[+i] - 0.1); else return;
+    e.preventDefault(); render();
+  });
+  var ops = {
+    mul2: function (v) { return v * 2; }, div2: function (v) { return v / 2; },
+    add1: function (v) { return v + 1; }, sub1: function (v) { return v - 1; },
+    flat: function () { return 1.5; }
+  };
+  document.querySelectorAll('[data-ex]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var op = b.getAttribute('data-ex');
+      var big = Math.max.apply(null, x.map(Math.abs));
+      if (op === 'mul2' && big > 5000) return;          // stop before the numbers run away
+      if (op === 'div2' && big < 0.0002) return;
+      if (op === 'reset') x = E.init.slice(); else x = x.map(function (v) { return ops[op](v); });   // not clamped: only the drawing is
+      render();
+    });
+  });
+  render();
+})();
+</script>
+</body>
+</html>

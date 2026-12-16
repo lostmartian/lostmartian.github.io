@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>LayerNorm and RMSNorm · Inference Engineering</title>
+<script src="../assets/theme.js?v=10"></script>
+<link rel="stylesheet" href="../assets/site.css?v=4">
+<link rel="stylesheet" href="../assets/note.css?v=2">
+<style>
+  .note pre.code { font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; line-height: 1.55; background: var(--stone); border: 1px solid var(--stone-line); border-radius: 12px; padding: 16px 20px; margin: 18px 0; overflow-x: auto; }
+  .note pre.code code { background: none; border: none; padding: 0; font-size: inherit; }
+  .note pre.out { border-color: var(--mint-line); background: var(--mint); }
+  .wctl { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin: 12px 0 0; font-size: 14px; color: var(--soft); }
+  .wctl .grp { display: flex; gap: 6px; flex-wrap: wrap; }
+  .wctl button { font: 500 14px Inter, -apple-system, sans-serif; color: var(--ink); background: var(--cell); border: 1px solid var(--cell-line); border-radius: 8px; padding: 6px 12px; cursor: pointer; }
+  .wctl button:hover:not(:disabled) { border-color: var(--sky-strong); }
+  .wctl button:disabled { opacity: 0.4; cursor: default; }
+  .wctl .stepno { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 13px; color: var(--faint); }
+  .wcap { font-size: 15px; color: var(--ink); background: var(--stone); border: 1px solid var(--stone-line); border-radius: 10px; padding: 12px 16px; margin-top: 12px; min-height: 52px; }
+  .l-butter { stroke: var(--butter-strong); }
+  .d-sky { fill: var(--sky-strong); } .d-mint { fill: var(--mint-strong); } .d-peach { fill: var(--peach-strong); } .d-butter { fill: var(--butter-strong); }
+  .hw { stroke: var(--mint-strong); stroke-width: 5; fill: none; stroke-linecap: round; opacity: 0.55; }
+  #ex-svg .ex-bar { cursor: ns-resize; }
+  #ex-svg .ex-bar:focus { outline: none; stroke: var(--ink); stroke-width: 2; }
+  #ex-svg .ex-hit { fill: transparent; cursor: ns-resize; }
+</style>
+</head>
+<body>
+<div class="page note">
+  <div class="top">
+    <span class="crumbs"><a href="../index.html">Learning Log</a><span>/</span><a href="../inference.html">Inference Engineering</a></span>
+    <button class="theme" type="button" id="theme" aria-label="Switch between light and dark mode" title="Light / dark"></button>
+  </div>
+
+  <p class="kicker">Topic 15 · The Transformer</p>
+  <h1>LayerNorm and RMSNorm</h1>
+  <p class="lede">Before attention or the MLP reads a token's vector, the vector is rescaled to a standard size. It is two lines of arithmetic that cost almost nothing to run, and they are very easy to get slightly wrong.</p>
+  <p class="meta"><span><b>20 min</b></span><span>Go deeper: <a href="https://arxiv.org/abs/1607.06450" target="_blank" rel="noopener">Ba, Kiros &amp; Hinton 2016, Layer Normalization</a></span><span><a href="https://arxiv.org/abs/1910.07467" target="_blank" rel="noopener">Zhang &amp; Sennrich 2019, Root Mean Square Layer Normalization</a></span><span><a href="https://arxiv.org/abs/2002.04745" target="_blank" rel="noopener">Xiong et al. 2020, On Layer Normalization in the Transformer Architecture</a></span></p>
+  <p class="meta"><span>Builds on: reductions along an axis and <code>keepdims</code> (<a href="02-tensors-shapes-broadcasting.html">topic 2</a>), memory-bound element-wise ops and fusion (<a href="03-neural-network-forward-pass.html">topic 3</a>), temperature and FP32 reductions (<a href="04-softmax-probabilities.html">topic 4</a>).</span></p>
+
+  <div class="blk sky">
+    <span class="tag">In short</span>
+    <ul>
+      <li>As a token's vector passes through the layers, its numbers grow. In real GPT-2 runs they grow about 50 times over 11 layers, and one token reaches values near 3,000. A <strong>norm</strong> rescales the vector to a standard size before each sub-layer reads it.</li>
+      <li><strong>LayerNorm</strong> (GPT-2) subtracts the vector's mean, divides by its standard deviation, then applies a learned per-feature scale (<strong>γ</strong>, the weight) and shift (<strong>β</strong>, the bias).</li>
+      <li><strong>RMSNorm</strong> (Llama) skips the mean: it divides by the root-mean-square and applies only a learned scale. It is cheaper and works as well.</li>
+      <li>Both work <strong>per token, across its features</strong>, so a token's result never depends on other tokens or other users in the batch.</li>
+      <li>Modern models are <strong>pre-norm</strong>: they normalise the <em>input</em> of each sub-layer and add one final norm before the LM head (<code>ln_f</code> in GPT-2).</li>
+      <li>A norm is cheap in FLOPs but <strong>memory-bound</strong>, so engines fuse it with its neighbours. Do its reductions in <strong>FP32</strong>.</li>
+    </ul>
+  </div>
+
+  <h2><span class="no">01</span>The problem: the numbers drift in size</h2>
+  <p>Each token enters the model as a vector of 768 numbers (GPT-2 small). This vector is called the token's <strong>hidden state</strong>. It then passes through 12 blocks, one after another. Each block computes an update and <em>adds</em> it to the vector, so the vector keeps whatever it already had plus something new. (That running vector is called the <strong>residual stream</strong>; it gets its own page in <a href="17-residual-stream-transformer-block.html">topic 17</a>.)</p>
+  <p>Adding things again and again tends to make numbers bigger. To see how much bigger, we need one number for "how big is this vector". We use the <strong>root-mean-square</strong> (RMS): square every number, take the average, and take the square root. It is roughly "the typical size of one number in the vector". For <code>[3, −4]</code> it is √((9 + 16) / 2) ≈ 3.54.</p>
+  <figure class="fig">
+    {{FIG_DRIFT}}
+    <figcaption><b>Real GPT-2 small, prompt "How are you?".</b> The RMS of each token's hidden state after the embedding, after each block, and at the end. These numbers come from the golden file of reference outputs (made with Hugging Face's GPT-2). Note that the vertical axis is logarithmic: each grid line is 10 times the one below it. The last point is measured after the final LayerNorm, <code>ln_f</code> (section 06), so it no longer shows the drift: "How" drops from 112 to 2.7, and the other tokens end between 7 and 10.</figcaption>
+  </figure>
+  <p>Read the picture from left to right. The tokens " are", " you" and "?" start with RMS ≈ 0.2 and end block 11 near 10, so they grew about 50 times. The first token, "How", jumps to 112, and a single one of its 768 numbers reaches almost 3,000. (A huge value in the first token is a known quirk of trained transformers; for this page the point is only that sizes vary wildly.)</p>
+  <p>Why does that hurt?</p>
+  <ul>
+    <li><strong>A layer's weights were tuned for inputs of a certain size.</strong> A matmul's output grows with its input, so a vector that is 50 times bigger gives outputs that are 50 times bigger. Then the activation (GELU) sits in a different part of its curve, and attention scores become 50 times bigger too. Bigger scores make softmax sharper, exactly like a lower temperature (<a href="04-softmax-probabilities.html">topic 4</a>). The same layer would behave differently for "How" than for " are".</li>
+    <li><strong>Number formats have limits.</strong> FP16's largest value is 65,504. A value of 3,000, multiplied by a few weights and summed over 768 terms, can get there.</li>
+    <li><strong>Training goes unstable.</strong> When values grow layer after layer, so do the gradients, and deep stacks stop learning.</li>
+  </ul>
+  <p>The fix is simple: <strong>before a sub-layer reads the vector, rescale a copy of it to a standard size.</strong> That is what a norm does. Think of the auto-level button in a sound editor: it makes every clip play at the same loudness without changing the tune. The analogy breaks in one place: after levelling, the model also applies a learned "equaliser" (γ and β) that turns each of the 768 features up or down by its own amount.</p>
+
+  <h2><span class="no">02</span>LayerNorm, one step at a time</h2>
+  <p>We will normalise one token with only 4 features, <code>x = [1, 2, 3, 6]</code>, so that every number can be checked by hand. A real GPT-2 token has 768 features, but the steps are exactly the same.</p>
+  <figure class="fig">
+    <p class="fig-hint">Press Next (or Play) to walk through the computation. Prev goes back one step.</p>
+    {{FIG_STEP}}
+    <div class="wctl"><div class="grp"><button type="button" id="ls-prev">← Prev</button><button type="button" id="ls-next">Next →</button><button type="button" id="ls-play">Play</button><button type="button" id="ls-reset">Reset</button></div><span class="stepno" id="ls-no"></span></div>
+    <div class="wcap" id="ls-cap"></div>
+    <figcaption><b>LayerNorm on one token.</b> The first five steps make the vector "standard": centred on 0 with a spread of 1. The last two steps apply what the model learned: the weight γ scales each feature, and the bias β shifts it. Every number here is from a NumPy run, and PyTorch's <code>nn.LayerNorm</code> gives the same result.</figcaption>
+  </figure>
+  <p>Here are the same steps in words:</p>
+  <ol>
+    <li><strong>Mean.</strong> Add the 4 numbers and divide by 4: (1 + 2 + 3 + 6) / 4 = 3. This is the vector's centre.</li>
+    <li><strong>Subtract the mean.</strong> <code>[−2, −1, 0, 3]</code>. Now the numbers are centred on 0.</li>
+    <li><strong>Variance.</strong> Square each centred number, <code>[4, 1, 0, 9]</code>, and average them: 14 / 4 = 3.5. The variance measures how spread out the numbers are. Note that we divide by <strong>N = 4</strong>, not by N − 1 = 3 (section 08 explains why that matters).</li>
+    <li><strong>Standard deviation.</strong> Take √(3.5 + 0.00001) = 1.8708. The tiny 0.00001 is called <strong>epsilon</strong> (ε). It is there so that we never divide by zero: a vector whose numbers are all equal has variance 0.</li>
+    <li><strong>Divide.</strong> <code>[−2, −1, 0, 3] / 1.8708 = [−1.0690, −0.5345, 0, 1.6036]</code>. This vector has mean 0 and variance 1 (to within ε).</li>
+    <li><strong>Scale by γ</strong> (gamma, the learned <em>weight</em>), one number per feature. With γ = <code>[1, 0.5, 2, 1]</code> we get <code>[−1.0690, −0.2673, 0, 1.6036]</code>.</li>
+    <li><strong>Shift by β</strong> (beta, the learned <em>bias</em>), one number per feature. With β = <code>[0, 0.1, 0, −0.5]</code> we get <code>[−1.0690, −0.1673, 0, 1.1036]</code>.</li>
+  </ol>
+  <p>Why learn γ and β at all, if we just made everything standard? Because "mean 0, variance 1 for every feature" is a rule we imposed, not something the model asked for. γ and β give the model a way to choose its own size and offset for each feature. They are fixed after training, like every other weight.</p>
+  <p>Now the general rule. For one token's vector x with d features:</p>
+  <div class="formula"><span>LayerNorm(x) = γ ⊙ (x − μ) / √(σ² + ε) + β</span><span class="say">μ = mean of x · σ² = mean of (x − μ)² · ⊙ = multiply feature by feature</span></div>
+  <ul>
+    <li><strong>x</strong> is one token's vector, d numbers (d = 768 in GPT-2 small).</li>
+    <li><strong>μ</strong> (mu) is its mean, one number. <strong>σ²</strong> (sigma squared) is its variance, one number, computed by dividing by d.</li>
+    <li><strong>ε</strong> (epsilon) is a small constant from the config. GPT-2's <code>config.json</code> says <code>"layer_norm_epsilon": 1e-05</code>.</li>
+    <li><strong>γ</strong> and <strong>β</strong> are learned vectors of d numbers each. In GPT-2 they are stored as <code>ln_1.weight</code> and <code>ln_1.bias</code>, each of shape <code>(768,)</code>.</li>
+  </ul>
+  <div class="blk butter">
+    <span class="tag">Always remember</span>
+    <p>Multiply a token's vector by any positive number and LayerNorm's output does not change: the mean and the standard deviation scale by the same amount, and they cancel. That is exactly the property we wanted. Section 05 lets you try it.</p>
+  </div>
+
+  <h2><span class="no">03</span>Which numbers get averaged: one token, all its features</h2>
+  <p>The input to a norm is a matrix: T tokens, each with d features, so shape <code>(T, d)</code>. A norm could average along either direction. LayerNorm averages <strong>along a row</strong>: one token, all of its own features.</p>
+  <figure class="fig">
+    {{FIG_AXIS}}
+    <figcaption><b>LayerNorm and RMSNorm work on rows.</b> Each token gets its own mean and variance, computed only from its own numbers. Then γ and β, which have one number per column, are broadcast down every row (<a href="02-tensors-shapes-broadcasting.html">topic 2</a>). BatchNorm, which LLMs don't use, works on columns.</figcaption>
+  </figure>
+  <ul>
+    <li><strong>Shapes in GPT-2 small:</strong> the input is <code>(T, 768)</code>. The mean and variance are <code>(T, 1)</code>, one per token, kept with <code>keepdims</code> so that they broadcast. γ and β are <code>(768,)</code>. The output is <code>(T, 768)</code> again.</li>
+    <li><strong>Each token is normalised on its own.</strong> A token's result does not depend on the other tokens in the prompt or on other users' requests in the batch. That keeps batching safe, and it means prefill and decode compute a token's norm in exactly the same way.</li>
+    <li><strong>BatchNorm</strong> (from image models) instead normalises each feature across the examples in a batch, which is the column direction. It needs statistics from many examples, so it is a poor fit for text, where sequences have different lengths and decode runs one token at a time.</li>
+  </ul>
+
+  <h2><span class="no">04</span>RMSNorm: skip the mean</h2>
+  <p>RMSNorm (Zhang and Sennrich, 2019) asks a simple question: do we need to subtract the mean? Their experiments found that the re-centring step contributes little, so they dropped it. What remains is "divide by the RMS, then scale".</p>
+  <div class="formula"><span>RMSNorm(x) = γ ⊙ x / √(mean(x²) + ε)</span><span class="say">no mean subtracted · no β · one reduction instead of two</span></div>
+  <p>Take the same token, <code>x = [1, 2, 3, 6]</code>:</p>
+  <ol>
+    <li><strong>Mean of the squares.</strong> (1 + 4 + 9 + 36) / 4 = 12.5.</li>
+    <li><strong>Root.</strong> √(12.5 + 0.00001) = 3.5355. This is the RMS.</li>
+    <li><strong>Divide.</strong> <code>[1, 2, 3, 6] / 3.5355 = [0.2828, 0.5657, 0.8485, 1.6971]</code>.</li>
+    <li><strong>Scale by γ</strong>, the learned weight. There is no bias to add.</li>
+  </ol>
+  <p>Look at the result: every number is still positive, and the mean is no longer 0. RMSNorm fixes the vector's <em>size</em> (its RMS becomes 1) but not its <em>centre</em>. In real models the mean of a hidden state is usually small next to its RMS, so the two norms end up close. For the real GPT-2 token " are" after block 11, the mean is 0.28 and the RMS is 10.39, and the two norms (with γ = 1, β = 0) differ by at most 0.032 on any of the 768 features.</p>
+  <table class="tbl">
+    <tr><th></th><th>LayerNorm</th><th>RMSNorm</th></tr>
+    <tr><td>Steps</td><td>mean, subtract, variance, divide, scale, shift</td><td>mean of squares, divide, scale</td></tr>
+    <tr><td>Learned vectors</td><td>γ (weight) and β (bias)</td><td>γ (weight) only</td></tr>
+    <tr><td>Output has mean 0?</td><td>yes, before β</td><td>no</td></tr>
+    <tr><td>Unchanged if the input is scaled?</td><td>yes</td><td>yes</td></tr>
+    <tr><td>Unchanged if the input is shifted?</td><td>yes</td><td>no</td></tr>
+    <tr><td>Used by</td><td>GPT-2, BERT, original Transformer</td><td>Llama, Mistral, Qwen, Gemma (and T5)</td></tr>
+  </table>
+  <p>Here are both norms in NumPy. The output below is from a real run.</p>
+<pre class="code"><code>import numpy as np
+x     = np.array([1., 2., 3., 6.])      <span class="cm"># one token, 4 features</span>
+gamma = np.array([1., 0.5, 2., 1.])     <span class="cm"># the norm's weight (learned)</span>
+beta  = np.array([0., 0.1, 0., -0.5])   <span class="cm"># the norm's bias (learned)</span>
+eps   = 1e-5
+
+def layer_norm(x, gamma, beta, eps):
+    mean = x.mean(-1, keepdims=True)                   <span class="cm"># one mean per token</span>
+    var  = ((x - mean) ** 2).mean(-1, keepdims=True)   <span class="cm"># divide by N, not N - 1</span>
+    return (x - mean) / np.sqrt(var + eps) * gamma + beta
+
+def rms_norm(x, weight, eps):
+    ms = (x ** 2).mean(-1, keepdims=True)              <span class="cm"># mean of the squares</span>
+    return x / np.sqrt(ms + eps) * weight
+
+np.set_printoptions(precision=4, suppress=True)
+print(layer_norm(x, gamma, beta, eps))
+print(layer_norm(10 * x, gamma, beta, eps))   <span class="cm"># the same token, 10 times bigger</span>
+print(rms_norm(x, np.ones(4), eps))
+print(rms_norm(x + 5, np.ones(4), eps))       <span class="cm"># the same token, shifted by +5</span>
+
+X = np.array([[1., 2., 3., 6.],
+              [3., 3., 3., 3.]])              <span class="cm"># 2 tokens: shape (T, d) = (2, 4)</span>
+print(layer_norm(X, gamma, beta, eps))        <span class="cm"># each row is normalised on its own</span></code></pre>
+<pre class="code out"><code>[-1.069  -0.1673  0.      1.1036]
+[-1.069  -0.1673  0.      1.1036]
+[0.2828 0.5657 0.8485 1.6971]
+[0.7303 0.852  0.9737 1.3389]
+[[-1.069  -0.1673  0.      1.1036]
+ [ 0.      0.1     0.     -0.5   ]]</code></pre>
+  <ul>
+    <li><strong>Scaling by 10 changed nothing</strong> in LayerNorm, as promised.</li>
+    <li><strong>Shifting by 5 changed RMSNorm's output</strong>, because RMSNorm doesn't remove the mean.</li>
+    <li><strong>The second token, <code>[3, 3, 3, 3]</code>, has variance 0.</strong> Thanks to ε it becomes all zeros after the divide, so the output is just β. Without ε it would be 0 / 0, which is NaN. Rows of identical numbers really happen, for example in zero-filled padding.</li>
+  </ul>
+
+  <h2><span class="no">05</span>See the difference: drag a vector</h2>
+  <figure class="fig">
+    <p class="fig-hint">Drag any blue or orange bar on the left up or down (or click it and use the arrow keys). The buttons scale or shift all six numbers at once. Both norms here use γ = 1 and β = 0.</p>
+    {{FIG_EXPLORE}}
+    <div class="wctl"><div class="grp"><button type="button" data-ex="mul2">× 2</button><button type="button" data-ex="div2">÷ 2</button><button type="button" data-ex="add1">+ 1 to all</button><button type="button" data-ex="sub1">− 1 to all</button><button type="button" data-ex="flat">make all equal</button><button type="button" data-ex="reset">Reset</button></div></div>
+    <div class="readout" id="ex-read"></div>
+    <figcaption><b>One token with 6 features, normalised live in your browser.</b> Press "× 2" a few times and neither output moves: both norms ignore the overall size. Press "+ 1 to all" and only RMSNorm changes, because only LayerNorm removes the mean. Press "make all equal" to see the ε case: LayerNorm outputs all zeros, while RMSNorm outputs all ones. Bars that leave the input chart are drawn cut off, but their true values are used. If you halve the vector many times, its numbers become so small that ε is no longer tiny next to the variance, and both outputs shrink: that is ε at work.</figcaption>
+  </figure>
+
+  <h2><span class="no">06</span>Where the norms sit: pre-norm and post-norm</h2>
+  <p>A Transformer block has two <strong>sub-layers</strong>: attention (tokens share information) and the MLP, also called the feed-forward block (each token is processed on its own, <a href="16-feed-forward-gelu-swiglu.html">topic 16</a>). Each sub-layer's result is added back to the token's vector. The question is where the norm goes relative to that addition. There are two answers.</p>
+  <figure class="fig">
+    {{FIG_PLACE}}
+    <figcaption><b>Same pieces, different order.</b> In post-norm, the norm sits on the main path after the addition, so the whole vector is renormalised after every sub-layer. In pre-norm, the norm only touches the copy that goes into the sub-layer; the main path (green) is a straight line made only of additions. GPT-2 and Llama are pre-norm, and so they need one last norm at the very end.</figcaption>
+  </figure>
+  <ul>
+    <li><strong>Post-norm</strong> is what the original 2017 Transformer used: <code>x = LayerNorm(x + Sublayer(x))</code>.</li>
+    <li><strong>Pre-norm</strong> is what GPT-2 and almost every modern LLM use: <code>x = x + Sublayer(LayerNorm(x))</code>. The GPT-2 paper says layer normalization "was moved to the input of each sub-block".</li>
+    <li><strong>Why pre-norm won:</strong> it trains more reliably in deep stacks. Xiong et al. (2020) showed that post-norm has very large gradients near the output at the start of training, so it needs a careful learning-rate warm-up; pre-norm trains well without one. In simple words, the straight main path lets the training signal flow from the last layer to the first without being squeezed by a norm at every step.</li>
+  </ul>
+  <p>Pre-norm has a consequence that you have already seen. The main path is never normalised, so it is free to grow: that growth is exactly the drift in section 01. The sub-layers don't mind, because each one reads a normalised copy. But the LM head at the end would see a vector of whatever size it happened to reach. So GPT-2 adds one <strong>final LayerNorm</strong>, <code>ln_f</code>, after the last block and before the LM head. The GPT-2 paper describes it as an additional layer normalization after the final self-attention block. Llama does the same with <code>model.norm</code>.</p>
+  <div class="stats">
+    <div class="stat sky"><div class="v">25</div><div class="k">LayerNorms in GPT-2 small: <code>ln_1</code> and <code>ln_2</code> in each of the 12 blocks, plus <code>ln_f</code>.</div></div>
+    <div class="stat mint"><div class="v">65</div><div class="k">RMSNorms in Llama 3 8B: <code>input_layernorm</code> and <code>post_attention_layernorm</code> in each of the 32 layers, plus <code>model.norm</code>.</div></div>
+    <div class="stat butter"><div class="v">38,400</div><div class="k">parameters in all of GPT-2's norms (25 × 2 × 768): 0.03% of its 124 M.</div></div>
+  </div>
+
+  <div class="blk sage">
+    <span class="tag">In your engine</span>
+    <ul>
+      <li><strong>Tensors.</strong> In GPT-2's <code>model.safetensors</code>, each block has <code>h.{i}.ln_1.weight</code>, <code>h.{i}.ln_1.bias</code>, <code>h.{i}.ln_2.weight</code> and <code>h.{i}.ln_2.bias</code>, all FP32 with shape <code>(768,)</code>. The final norm is <code>ln_f.weight</code> and <code>ln_f.bias</code>, also <code>(768,)</code>. Read ε from <code>layer_norm_epsilon</code> (1e-05) in <code>config.json</code>.</li>
+      <li><strong>Order inside a block.</strong> Keep the incoming vector as <code>residual</code>. Compute <code>ln_1(residual)</code>, run attention on that, and add the result to <code>residual</code>. Then compute <code>ln_2</code> of the new vector, run the MLP, and add again. The norms only ever produce the sub-layer's <em>input</em>; never overwrite the stream with a normalised copy.</li>
+      <li><strong>What the golden file checks.</strong> <code>hidden.0</code> to <code>hidden.11</code> are the raw stream before the norms (the embedding output, then the output after 1, 2, … 11 blocks, which in the weights file are <code>h.0</code> to <code>h.10</code>). But <code>hidden.12</code> is <strong>after <code>ln_f</code></strong>: Hugging Face applies <code>ln_f</code> before it records the last hidden state. So to match <code>hidden.12</code>, run block 12 <em>and</em> <code>ln_f</code>. That is why "How" drops at the last point of section 01's chart.</li>
+      <li><strong>The classic bug to watch for</strong> is forgetting <code>ln_f</code>. Blocks 1 to 11 will match perfectly, then <code>hidden.12</code> and the logits will be far off.</li>
+    </ul>
+  </div>
+
+  <h2><span class="no">07</span>What a norm costs</h2>
+  <p>For one token, LayerNorm reads d numbers, does a handful of operations on each (add for the mean, subtract, square, add for the variance, multiply, multiply by γ, add β), and writes d numbers. That is roughly 8 FLOPs per number, or about 6,000 FLOPs for GPT-2's 768. The matmul that comes right after <code>ln_1</code> (the attention projection, 768 × 2,304 weights) does 3.5 million FLOPs per token. So the norm's math is about 0.2% of its neighbour's.</p>
+  <ul>
+    <li><strong>It is memory-bound.</strong> Like every element-wise op in <a href="03-neural-network-forward-pass.html">topic 3</a>, it does about 1 FLOP per byte, far below what a GPU needs to keep its math units busy. Its time is set by reading and writing the vector: 16 KiB per token for Llama 3 8B in BF16 (4,096 numbers in, 4,096 out, 2 bytes each).</li>
+    <li><strong>It needs reductions.</strong> The mean and the variance each add up all d numbers. A GPU kernel splits that sum across many threads and combines the partial sums (a tree reduction). LayerNorm needs the mean before it can compute the variance, which is two passes over the data. Fast kernels compute both in one pass with Welford's method, a running update of mean and variance that stays accurate. RMSNorm needs only one sum, which is one reason it is cheaper.</li>
+    <li><strong>Engines fuse it.</strong> In pre-norm, the residual add is immediately followed by the next norm, so engines do both in one kernel. vLLM's <code>fused_add_rms_norm</code> adds the sub-layer output to the stream and normalises the result in one trip through memory. Norms are also fused into the next matmul's input, or into a quantization step.</li>
+    <li><strong>In decode, launches matter more than bytes.</strong> One token's norm is so small that the fixed cost of launching a kernel is larger than the work, which is another reason to fuse (<a href="03-neural-network-forward-pass.html">topic 3</a>).</li>
+  </ul>
+  <div class="blk mint">
+    <span class="tag">Engineer's view</span>
+    <p>Norms are never the bottleneck of a model, but they are a common source of mismatches between your engine and the reference. A wrong norm gives no error and no NaN, just numbers that are slightly off and drift further with each layer. Check them first when <code>hidden.1</code> doesn't match.</p>
+  </div>
+
+  <h2><span class="no">08</span>Classic bugs, measured</h2>
+  <p>Each bug below was run on a real vector: GPT-2's hidden state for the token " are" after block 11, all 768 numbers, taken from the golden file (mean 0.28, variance 107.8). The reference is a careful FP64 LayerNorm with γ = 1, β = 0. The last column is the largest error on any of the 768 outputs.</p>
+  <table class="tbl">
+    <tr><th>Bug</th><th>What goes wrong</th><th class="num">Max error</th></tr>
+    <tr><td>Variance with N − 1 instead of N</td><td>Every output is multiplied by √(767/768) = 0.99935. NumPy's <code>np.var</code> divides by N by default, but <code>torch.var</code> divides by N − 1 by default. PyTorch's <code>LayerNorm</code> itself uses N, its docs say the "biased estimator".</td><td class="num">0.0096</td></tr>
+    <tr><td>ε outside the square root: <code>(x − μ) / (σ + ε)</code></td><td>Tiny here, because σ ≈ 10.4 is much bigger than ε. But for a vector with tiny variance, √ε = 0.0032 and ε = 0.00001 differ 316 times, so the output can be hundreds of times off. It also breaks bit-exact matching.</td><td class="num">0.000014</td></tr>
+    <tr class="hl"><td>Sums done in BF16</td><td>Adding the 768 numbers one by one in BF16, which keeps only 2 to 3 significant digits, gives a variance of 99.5 instead of 107.8. The same sums in FP32 give an error of 0.0000005.</td><td class="num">0.65</td></tr>
+    <tr><td>No ε at all</td><td>Any row whose numbers are all equal (zero padding, for example) becomes 0 / 0 = NaN, and the NaN spreads to every later layer.</td><td class="num">NaN</td></tr>
+    <tr><td>Forgetting <code>ln_f</code></td><td>The LM head reads the raw stream, whose RMS was about 9 to 112 after block 11 in our example, instead of a controlled size. <code>hidden.12</code> and the logits don't match.</td><td class="num">large</td></tr>
+  </table>
+  <ul>
+    <li><strong>Precision rule:</strong> even when the model runs in BF16, upcast to FP32 for the mean and variance. Hugging Face's <code>LlamaRMSNorm</code> converts the input to FP32, normalises, converts back to the input's dtype, and only then multiplies by the weight. To match it bit for bit, copy that order.</li>
+    <li><strong>Watch for model-specific twists.</strong> Gemma's RMSNorm multiplies by <code>(1 + weight)</code> instead of <code>weight</code>, so its weight starts at 0 instead of 1 and the stored values mean something different. Loading Gemma with Llama's norm code gives garbage without any error.</li>
+    <li><strong>Read ε from the config, every time.</strong> GPT-2 uses <code>layer_norm_epsilon: 1e-05</code>, and Llama 3 8B uses <code>rms_norm_eps: 1e-05</code>. Hugging Face's <code>LlamaRMSNorm</code> class defaults to 1e-6 when no value is passed, so the config is the source of truth, not the code default.</li>
+  </ul>
+
+  <h2><span class="no">09</span>Engineer's checklist</h2>
+  <div class="pair">
+    <div class="blk mint">
+      <span class="tag">Do this</span>
+      <ul>
+        <li>Normalise along the <strong>last axis</strong> (the features), one mean and variance per token, kept as <code>(T, 1)</code> so they broadcast.</li>
+        <li>Divide the variance by N, put ε <strong>inside</strong> the square root, and read ε from the config.</li>
+        <li>Accumulate the sums in FP32, even for BF16 or FP16 models.</li>
+        <li>In pre-norm blocks, feed the normalised copy to the sub-layer and add the sub-layer's output to the <strong>un-normalised</strong> stream.</li>
+        <li>Apply the final norm (<code>ln_f</code> or <code>model.norm</code>) before the LM head.</li>
+        <li>Fuse the residual add with the next norm once your engine is correct.</li>
+      </ul>
+    </div>
+    <div class="blk peach">
+      <span class="tag">Common mistakes</span>
+      <ul>
+        <li>Using a library variance that defaults to N − 1 (<code>torch.var</code>).</li>
+        <li>Writing <code>(x − μ) / (σ + ε)</code> instead of <code>(x − μ) / √(σ² + ε)</code>.</li>
+        <li>Normalising across tokens (axis 0) instead of across features.</li>
+        <li>Forgetting <code>ln_f</code>, or applying it to <code>hidden.11</code> instead of after the last block (<code>h.11</code>).</li>
+        <li>Loading Llama's norm without a bias and then expecting a <code>.bias</code> tensor (there isn't one), or the reverse for GPT-2.</li>
+        <li>Treating Gemma's <code>(1 + weight)</code> norm as a Llama norm.</li>
+      </ul>
+    </div>
+  </div>
+  <div class="blk sky">
+    <span class="tag">Say it in an interview</span>
+    <ul>
+      <li>"LayerNorm normalises each token across its features: subtract the mean, divide by √(variance + ε), then a learned scale and shift. RMSNorm drops the mean and the shift and just divides by the RMS. It is one reduction instead of two, and it works as well."</li>
+      <li>"Modern LLMs are pre-norm: x + f(norm(x)). The residual stream itself is never normalised, which is why it grows with depth and why there is a final norm before the LM head."</li>
+      <li>"Norms are memory-bound and tiny in FLOPs, so we fuse them with the residual add. The reductions must run in FP32; a BF16 variance can be off by several percent."</li>
+    </ul>
+  </div>
+
+  <div class="next">
+    <a href="14-rope.html">← Previous<b>14 · RoPE (rotary position embeddings)</b></a>
+    <a href="16-feed-forward-gelu-swiglu.html" style="text-align:right">Next<b>16 · Feed-forward block: GELU, SwiGLU</b></a>
+  </div>
+</div>
+<script src="../assets/site.js?v=1"></script>
+<script>{{JS}}</script>
+</body>
+</html>

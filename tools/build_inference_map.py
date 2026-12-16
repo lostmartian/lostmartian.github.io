@@ -19,6 +19,17 @@ NOTES = {
     "embeddings": "inference/07-embeddings.html",
     "lm": "inference/08-next-token-prediction.html",
     "enc-dec": "inference/09-encoder-decoder.html",
+    "attention": "inference/10-self-attention.html",
+    "mha": "inference/11-multi-head-attention.html",
+    "causal": "inference/12-causal-masking.html",
+    "positions": "inference/13-positional-encodings.html",
+    "rope": "inference/14-rope.html",
+    "norm": "inference/15-layernorm-rmsnorm.html",
+    "ffn": "inference/16-feed-forward-gelu-swiglu.html",
+    "residual": "inference/17-residual-stream-transformer-block.html",
+    "decoder-llm": "inference/18-decoder-only-llm.html",
+    "moe-arch": "inference/19-mixture-of-experts.html",
+    "sliding": "inference/20-sliding-window-hybrid-attention.html",
 }
 
 PARTS = [

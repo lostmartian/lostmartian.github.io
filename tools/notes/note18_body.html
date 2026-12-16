@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Decoder-only LLM architecture · Inference Engineering</title>
+<script src="../assets/theme.js?v=10"></script>
+<link rel="stylesheet" href="../assets/site.css?v=4">
+<link rel="stylesheet" href="../assets/note.css?v=2">
+<style>
+  .note pre.code { font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; line-height: 1.55; background: var(--stone); border: 1px solid var(--stone-line); border-radius: 12px; padding: 14px 18px; margin: 16px 0; overflow-x: auto; }
+  .note pre.code .out { color: var(--mint-ink); }
+  .wctl { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 4px 0 12px; font-size: 14px; color: var(--soft); }
+  .wbtn { font: inherit; font-size: 14px; padding: 5px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--ink); cursor: pointer; }
+  .wbtn:hover { background: var(--hover); }
+  .wbtn.on { background: var(--mint); border-color: var(--mint-line); color: var(--mint-ink); font-weight: 600; }
+  .mm-grid { display: grid; grid-template-columns: minmax(0, 560px) minmax(0, 1fr); gap: 22px; align-items: start; }
+  .mm-sum { font-size: 14px; color: var(--soft); margin: 0 0 6px; }
+  #mm-map .mm-n { cursor: pointer; }
+  #mm-map .mm-n:hover .mm-box, #mm-map .mm-n:hover circle { stroke-width: 2.4; }
+  #mm-map .mm-n.mm-sel .mm-box, #mm-map .mm-n.mm-sel circle { stroke: var(--ink); stroke-width: 2.4; }
+  #mm-map .mm-n:focus { outline: none; }
+  #mm-map .mm-n:focus-visible .mm-box { stroke: var(--ink); stroke-width: 3; }
+  #mm-info { border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; font-size: 15px; position: sticky; top: 16px; }
+  #mm-info .mm-h { font-weight: 600; font-size: 17px; margin-bottom: 6px; }
+  #mm-info .mm-io { font-size: 14px; }
+  #mm-info .mm-io span { display: inline-block; min-width: 62px; color: var(--faint); font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; }
+  #mm-info .mm-t { list-style: none; padding: 0; margin: 10px 0; }
+  #mm-info .mm-t li { border-top: 1px solid var(--line); padding: 7px 0; margin: 0; }
+  #mm-info .mm-t code { font-size: 12.5px; overflow-wrap: anywhere; }
+  #mm-info .mm-t span { display: block; font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 12.5px; color: var(--soft); margin-top: 3px; }
+  .pc-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px 16px; margin: 6px 0 10px; font-size: 13.5px; color: var(--soft); }
+  .pc-form label { display: flex; flex-direction: column; gap: 4px; }
+  .pc-form input[type=number] { font: inherit; font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 14px; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--ink); }
+  .pc-form .pc-chk { flex-direction: row; align-items: center; gap: 8px; }
+  .pc-form input[type=checkbox] { accent-color: var(--mint-strong); }
+  .pc-mem { font-size: 14px; color: var(--soft); }
+  .pc-warn { color: var(--peach-ink); font-size: 14px; }
+  @media (max-width: 900px) { .mm-grid { grid-template-columns: 1fr; } #mm-info { position: static; } }
+</style>
+</head>
+<body>
+<div class="page note">
+  <div class="top">
+    <span class="crumbs"><a href="../index.html">Learning Log</a><span>/</span><a href="../inference.html">Inference Engineering</a></span>
+    <button class="theme" type="button" id="theme" aria-label="Switch between light and dark mode" title="Light / dark"></button>
+  </div>
+
+  <p class="kicker">Topic 18 · The Transformer</p>
+  <h1>Decoder-only LLM architecture</h1>
+  <p class="lede">Every piece from the last eight topics, put together end to end: from token ids to logits, with the shape at every arrow, for the model you are building (GPT-2 small) and the one you will build next (Llama 3 8B), down to the names of the tensors in their files.</p>
+  <p class="meta"><span><b>24 min</b></span><span>Go deeper: <a href="https://github.com/huggingface/transformers/blob/v4.57.6/src/transformers/models/llama/modeling_llama.py" target="_blank" rel="noopener">transformers v4.57.6, modeling_llama.py</a></span><span><a href="https://github.com/huggingface/transformers/blob/v4.57.6/src/transformers/models/gpt2/modeling_gpt2.py" target="_blank" rel="noopener">transformers v4.57.6, modeling_gpt2.py</a></span><span><a href="https://github.com/karpathy/nanoGPT/blob/master/model.py" target="_blank" rel="noopener">nanoGPT model.py (GPT-2 in about 300 lines)</a></span></p>
+  <p class="meta"><span>Builds on: tokens (topic 6), embeddings (7), logits (8), attention (<a href="10-self-attention.html">10</a>, <a href="11-multi-head-attention.html">11</a>, <a href="12-causal-masking.html">12</a>), positions (<a href="13-positional-encodings.html">13</a>, <a href="14-rope.html">14</a>), norms (<a href="15-layernorm-rmsnorm.html">15</a>), the MLP (<a href="16-feed-forward-gelu-swiglu.html">16</a>) and the residual stream (<a href="17-residual-stream-transformer-block.html">17</a>).</span></p>
+
+  <div class="blk sky">
+    <span class="tag">In short</span>
+    <ul>
+      <li>A decoder-only LLM is five stages: <strong>embed</strong> the token ids, run <strong>N identical blocks</strong> on the residual stream, apply a <strong>final norm</strong>, multiply by the <strong>LM head</strong>, and read <strong>logits</strong>. GPT-2 small and Llama 3 8B share this skeleton exactly.</li>
+      <li>What differs is inside the parts: LayerNorm vs RMSNorm, a learned position table vs RoPE, GELU vs SwiGLU, every head with its own keys and values vs grouped keys and values, a tied vs separate LM head, biases vs none, and weights stored (in, out) vs (out, in).</li>
+      <li><code>config.json</code> describes the same ideas with different names (<code>n_embd</code> vs <code>hidden_size</code>). The safetensors files store one tensor per weight, and a big model is split into several files listed in <code>model.safetensors.index.json</code>.</li>
+      <li>GPT-2 small has <strong>124,439,808</strong> parameters, and Llama 3 8B has <strong>8,030,261,248</strong>. In both, the MLPs hold the largest share.</li>
+    </ul>
+  </div>
+
+  <h2><span class="no">01</span>The whole model on one page</h2>
+  <p>Here is the problem this topic solves. You now know each part on its own, but an engine has to run them in the right order, with the right shapes, reading the right tensors from a file. A single wrong arrow means wrong logits. So start with the full map.</p>
+  <p>Read it from top to bottom. A prompt of T tokens enters as T integers. Each integer picks a row of the embedding table, which gives the residual stream its starting value, one row of d numbers per token (d is the model's <strong>width</strong>: 768 for GPT-2 small, 4,096 for Llama 3 8B). The stream then goes through the same block N times. Each block reads the stream through a norm, runs attention and adds the result back, then reads it again through a second norm, runs the MLP and adds that back (topic 17). After the last block, a final norm cleans up the stream and the LM head turns every row into one score per vocabulary entry: the logits (topic 8).</p>
+  <figure class="fig">
+    <p class="fig-hint">Switch between the two models, and click any part of the diagram (including the ⊕ adds) to see what it does, its shapes and its tensors.</p>
+    <div class="wctl" id="mm-toggle"><button class="wbtn on" type="button" data-m="gpt2">GPT-2 small</button><button class="wbtn" type="button" data-m="llama">Llama 3 8B</button></div>
+    <p class="mm-sum" id="mm-sum"></p>
+    <div class="mm-grid">
+      <div>{{MAP_SVG}}</div>
+      <div id="mm-info" aria-live="polite"></div>
+    </div>
+    <figcaption><b>One skeleton, two sets of parts.</b> The boxes and arrows are identical for both models; only the labels, shapes and tensors change. The biggest structural difference is where positions enter: GPT-2 adds a learned position vector once, at the bottom, while Llama rotates queries and keys inside every attention layer and stores no position weights at all. <code>N</code> in a tensor name stands for the block number.</figcaption>
+  </figure>
+  <p>Only attention mixes information between tokens; every other part works on each token's row on its own. This is why, when you generate, the last row of the logits is the only one you need: it is the prediction for the next token. Hugging Face computes logits for all T rows (your golden file has <code>logits</code> of shape (4, 50257) for a 4-token prompt), but engines usually project only the rows they will sample from, because the LM head is one of the biggest matmuls in the model.</p>
+
+  <h2><span class="no">02</span>GPT-2 vs Llama, part by part</h2>
+  <p>Llama keeps GPT-2's skeleton and swaps several parts for newer versions. Every row below was checked against the two models' <code>config.json</code>, their safetensors headers and the Hugging Face code.</p>
+  <table class="tbl">
+    <tr><th>Part</th><th>GPT-2 small</th><th>Llama 3 8B</th><th>What it means for your engine</th></tr>
+    <tr><td>Norm</td><td>LayerNorm: subtract the mean, divide by the spread, then × weight + bias</td><td>RMSNorm: divide by the root mean square, then × weight; no bias</td><td>Two norm kernels; RMSNorm is the simpler one (topic 15). Both use eps = 1e-5.</td></tr>
+    <tr><td>Positions</td><td>Learned table <code>wpe</code> (1,024 × 768), added once to the embeddings</td><td>RoPE: q and k are rotated in every layer, <code>rope_theta</code> = 500,000; no weights</td><td>GPT-2 is a lookup and an add. Llama needs the rotation inside attention (topic 14).</td></tr>
+    <tr><td>MLP</td><td><code>c_fc</code> → <code>gelu_new</code> → <code>c_proj</code>, 768 → 3,072 → 768</td><td><code>down(silu(gate(x)) × up(x))</code>, 4,096 → 14,336 → 4,096</td><td>Two matrices vs three, and a different activation (topic 16).</td></tr>
+    <tr><td>Attention heads</td><td>12 query heads, each with its own key and value head</td><td>32 query heads share 8 key/value heads (groups of 4)</td><td>Llama's keys and values are 4× narrower; how to handle the sharing is covered later in the course.</td></tr>
+    <tr><td>Q, K, V weights</td><td>One fused matrix <code>c_attn</code> (768, 2304)</td><td>Three matrices: <code>q_proj</code>, <code>k_proj</code>, <code>v_proj</code></td><td>GPT-2: split columns after one matmul. Llama: three matmuls (or concatenate them yourself).</td></tr>
+    <tr><td>LM head</td><td>Tied: reuses <code>wte</code>; no <code>lm_head.weight</code> in the file</td><td>Separate <code>lm_head.weight</code> (128,256 × 4,096); <code>tie_word_embeddings: false</code></td><td>GPT-2: multiply by <code>wte</code> transposed. Llama: load one more big tensor.</td></tr>
+    <tr><td>Biases</td><td>Every matmul inside the blocks and every norm has one; the tied LM head has none</td><td>None (<code>attention_bias: false</code>, <code>mlp_bias</code> defaults to false)</td><td>Make the bias optional in your linear layer.</td></tr>
+    <tr><td>Weight storage</td><td><code>Conv1D</code>: (in, out), so <code>y = x · W + b</code></td><td><code>nn.Linear</code>: (out, in), so <code>y = x · Wᵀ</code></td><td>The single most common loading bug; see section 04.</td></tr>
+    <tr><td>File dtype</td><td>F32 (4 bytes per number)</td><td>BF16 (2 bytes per number)</td><td>Your loader must read both; compute in FP32 at first.</td></tr>
+    <tr><td>Vocabulary, context</td><td>50,257 tokens; 1,024 positions</td><td>128,256 tokens; 8,192 positions</td><td>The logits row is 2.6× longer for Llama.</td></tr>
+  </table>
+  <p>Both models use the same pre-norm block from topic 17. In Hugging Face's <code>LlamaDecoderLayer</code> the code is line for line the same pattern as GPT-2's: save the residual, norm, attention, add; save the residual, norm, MLP, add.</p>
+
+  <h2><span class="no">03</span>Reading config.json</h2>
+  <p>A model's <code>config.json</code> is the recipe your engine needs before it touches a single weight: how wide, how deep, how many heads, which activation. The two families use different names for the same ideas, partly because GPT-2's config predates Hugging Face's naming conventions. Inside the library, <code>GPT2Config</code> even maps the modern names onto the old ones (<code>hidden_size</code> → <code>n_embd</code>, <code>num_hidden_layers</code> → <code>n_layer</code>).</p>
+  <table class="tbl">
+    <tr><th>Idea</th><th>GPT-2 small</th><th>Llama 3 8B</th></tr>
+    <tr><td>Width d</td><td class="mono">n_embd: 768</td><td class="mono">hidden_size: 4096</td></tr>
+    <tr><td>Number of blocks N</td><td class="mono">n_layer: 12</td><td class="mono">num_hidden_layers: 32</td></tr>
+    <tr><td>Query heads</td><td class="mono">n_head: 12</td><td class="mono">num_attention_heads: 32</td></tr>
+    <tr><td>Key/value heads</td><td>not present: equal to <code>n_head</code></td><td class="mono">num_key_value_heads: 8</td></tr>
+    <tr><td>Head size</td><td>not present: 768 / 12 = 64</td><td>not present: 4096 / 32 = 128 (some newer configs state <code>head_dim</code>)</td></tr>
+    <tr><td>MLP width</td><td><code>n_inner</code> not present, so 4 × 768 = 3,072</td><td class="mono">intermediate_size: 14336</td></tr>
+    <tr><td>Activation</td><td class="mono">activation_function: "gelu_new"</td><td class="mono">hidden_act: "silu"</td></tr>
+    <tr><td>Context length</td><td class="mono">n_positions: 1024</td><td class="mono">max_position_embeddings: 8192</td></tr>
+    <tr><td>Positions</td><td>implied (learned table <code>wpe</code>)</td><td class="mono">rope_theta: 500000.0, rope_scaling: null</td></tr>
+    <tr><td>Norm epsilon</td><td class="mono">layer_norm_epsilon: 1e-05</td><td class="mono">rms_norm_eps: 1e-05</td></tr>
+    <tr><td>Vocabulary</td><td class="mono">vocab_size: 50257</td><td class="mono">vocab_size: 128256</td></tr>
+    <tr><td>Tied LM head</td><td>not present: the library default, true</td><td class="mono">tie_word_embeddings: false</td></tr>
+    <tr><td>Special tokens</td><td class="mono">bos_token_id = eos_token_id = 50256</td><td class="mono">bos_token_id: 128000, eos_token_id: 128001</td></tr>
+    <tr><td>Training only (ignore)</td><td class="mono">attn_pdrop, embd_pdrop, resid_pdrop, summary_*</td><td class="mono">attention_dropout, initializer_range, pretraining_tp</td></tr>
+  </table>
+  <ul>
+    <li><strong>Missing fields have defaults, and the defaults matter.</strong> GPT-2's file doesn't say its MLP is 3,072 wide or that its head is tied; the library fills those in. Your engine has to apply the same defaults, so write them down in one place.</li>
+    <li><strong>Derived numbers are not stored.</strong> Head size is width divided by heads. Compute it, and check that the division is exact.</li>
+    <li><strong>The dropout fields do nothing at inference.</strong> Dropout is switched off in eval mode, which is why your golden <code>hidden.0</code> is simply <code>wte + wpe</code>.</li>
+  </ul>
+
+  <h2><span class="no">04</span>The weight files</h2>
+  <p>A <code>.safetensors</code> file is a small JSON header followed by raw numbers. The header lists every tensor's name, dtype, shape and byte range, which is how you read the shapes below without loading the weights. GPT-2 small's file has 160 entries, 13 per block plus 4 others:</p>
+<pre class="code out">wte.weight              F32  [50257, 768]
+wpe.weight              F32  [1024, 768]
+h.0.ln_1.weight         F32  [768]            h.0.ln_1.bias        F32  [768]
+h.0.attn.c_attn.weight  F32  [768, 2304]      h.0.attn.c_attn.bias F32  [2304]
+h.0.attn.c_proj.weight  F32  [768, 768]       h.0.attn.c_proj.bias F32  [768]
+h.0.attn.bias           F32  [1, 1, 1024, 1024]          <span class="cm"># the causal mask, not a weight</span>
+h.0.ln_2.weight         F32  [768]            h.0.ln_2.bias        F32  [768]
+h.0.mlp.c_fc.weight     F32  [768, 3072]      h.0.mlp.c_fc.bias    F32  [3072]
+h.0.mlp.c_proj.weight   F32  [3072, 768]      h.0.mlp.c_proj.bias  F32  [768]
+<span class="cm">... the same 13 for h.1 to h.11 ...</span>
+ln_f.weight             F32  [768]            ln_f.bias            F32  [768]</pre>
+  <p>Llama 3 8B has 291 entries, 9 per layer plus 3 others, all BF16 and none with a bias:</p>
+<pre class="code out">model.embed_tokens.weight                       BF16 [128256, 4096]
+model.layers.0.input_layernorm.weight           BF16 [4096]
+model.layers.0.self_attn.q_proj.weight          BF16 [4096, 4096]
+model.layers.0.self_attn.k_proj.weight          BF16 [1024, 4096]
+model.layers.0.self_attn.v_proj.weight          BF16 [1024, 4096]
+model.layers.0.self_attn.o_proj.weight          BF16 [4096, 4096]
+model.layers.0.post_attention_layernorm.weight  BF16 [4096]
+model.layers.0.mlp.gate_proj.weight             BF16 [14336, 4096]
+model.layers.0.mlp.up_proj.weight               BF16 [14336, 4096]
+model.layers.0.mlp.down_proj.weight             BF16 [4096, 14336]
+<span class="cm">... the same 9 for layers 1 to 31 ...</span>
+model.norm.weight                               BF16 [4096]
+lm_head.weight                                  BF16 [128256, 4096]</pre>
+  <h3>(in, out) or (out, in)</h3>
+  <p>Look at the shapes of matching matrices. GPT-2's MLP input matrix is (768, 3072), while Llama's is (14336, 4096): GPT-2 puts the input size first and Llama puts the output size first. This comes from the layer classes. GPT-2 uses an old class called <code>Conv1D</code> which, despite the name, is a plain matmul that stores its weight as (in, out) and computes <code>x · W + b</code>. Llama uses PyTorch's <code>nn.Linear</code>, which stores (out, in) and computes <code>x · Wᵀ</code>.</p>
+  <figure class="fig">
+    {{FIG_LAYOUT}}
+    <figcaption><b>Same maths, opposite storage.</b> With GPT-2, use the matrix as stored; with Llama, use its transpose (or write a matmul that reads it transposed, which costs nothing extra). For a square matrix like <code>c_proj</code> (768, 768), the wrong choice raises no shape error at all, so only the golden file will catch it.</figcaption>
+  </figure>
+  <div class="blk sage">
+    <span class="tag">In your engine</span>
+    <ul>
+      <li>GPT-2's keys have no <code>transformer.</code> prefix in this file (<code>h.0.ln_1.weight</code>, not <code>transformer.h.0.ln_1.weight</code>). Hugging Face adds the prefix when it loads; your loader should accept the names exactly as the header lists them.</li>
+      <li>Skip the 12 <code>h.N.attn.bias</code> mask tensors. They take 50,331,648 bytes, about 9% of your 548 MB file. Filter on the exact name ending <code>.attn.bias</code>: a plain "ends with <code>attn.bias</code>" test also matches <code>c_attn.bias</code>, which is a real weight. (This exact mistake made a quick count of GPT-2 medium come out 73,728 parameters short while writing this note.)</li>
+      <li>To split <code>c_attn</code>'s output of width 2,304 into q, k and v, cut columns 0 to 767, 768 to 1,535 and 1,536 to 2,303, then cut each into 12 heads of 64 consecutive columns.</li>
+      <li>There is no <code>lm_head.weight</code>: the logits are the final stream times <code>wte</code> transposed. Check them against <code>p0.logits</code> (4, 50257).</li>
+    </ul>
+  </div>
+  <h3>Why big models come in several files</h3>
+  <p>Llama 3 8B's 16 GB of weights are split into four files, called <strong>shards</strong>. A small index file, <code>model.safetensors.index.json</code>, records the total size (16,060,522,496 bytes) and a <code>weight_map</code> from every tensor name to the file that holds it, such as <code>"model.layers.0.mlp.down_proj.weight": "model-00001-of-00004.safetensors"</code>. Hugging Face's <code>save_pretrained</code> starts a new file every 5 GB by default, which keeps each download and each file manageable and lets loaders open the files in parallel.</p>
+  <figure class="fig">
+    {{FIG_SHARDS}}
+    <figcaption><b>Shards follow size, not structure.</b> File 1 holds the embedding and layers 0 to 8. Layer 20's <code>gate_proj</code> and attention weights are in file 2 while the rest of layer 20 is in file 3, and layer 31 is likewise split between files 3 and 4. File 4 is mostly the 1.05 GB LM head.</figcaption>
+  </figure>
+
+  <h2><span class="no">05</span>Counting every parameter</h2>
+  <p>Counting parameters by hand is the best check that you understand a model, and the count tells you its memory: parameters × bytes per number. Here is GPT-2 small, piece by piece:</p>
+  {{GPT2_COUNT}}
+  <p>The file holds 137,022,720 numbers because it also stores the 12 mask buffers (12 × 1,048,576). Subtract them and you get the 124,439,808 parameters above, which take 497,759,232 bytes (about 498 MB) in F32.</p>
+  <p>Llama 3 8B follows the same recipe with different parts. Per layer, attention is 4,096 × 4,096 × 2 (q and o) + 1,024 × 4,096 × 2 (k and v) = 41,943,040, and the MLP is 3 × 14,336 × 4,096 = 176,160,768. Times 32 layers, plus an embedding and a separate LM head of 525,336,576 each and 65 norm vectors of 4,096, that gives <strong>8,030,261,248</strong>, exactly the sum of the shapes in the four headers.</p>
+  <figure class="fig">
+    {{FIG_BUDGET}}
+    <figcaption><b>Where the parameters live.</b> In a small model the embedding table is a third of everything. In a large one the MLPs dominate: 70% of Llama 3 8B. Grouped key/value heads also make Llama's attention a smaller share than GPT-2's.</figcaption>
+  </figure>
+  <p>The calculator below uses the same formulas. Pick a preset or change any field, and the breakdown updates. The four presets reproduce the exact counts from the real safetensors headers.</p>
+  <figure class="fig">
+    <p class="fig-hint">Choose a preset, then edit any number or tick box to see how the total moves (for example, untie GPT-2's LM head, or give Llama 32 key/value heads).</p>
+    {{CALC}}
+    <figcaption><b>A model is mostly V × d plus N × (attention + MLP).</b> Bytes are parameters × 4 for FP32 or × 2 for BF16, the weights alone, before any cache or activations.</figcaption>
+  </figure>
+
+  <h2><span class="no">06</span>What your engine must implement</h2>
+  <p>Here is the whole forward pass as a checklist. The first column is milestone 2 (GPT-2 small, matching your golden file); the second is the later Llama step. Most items are shared, which is the point of this topic: once GPT-2 works, Llama is a set of part swaps.</p>
+  <table class="tbl">
+    <tr><th>Step</th><th>GPT-2 small</th><th>Llama 3 8B</th></tr>
+    <tr><td>Read config</td><td>Apply defaults: <code>n_inner</code> = 4 × <code>n_embd</code>, tied head</td><td>Read <code>num_key_value_heads</code>, <code>rope_theta</code>, <code>tie_word_embeddings</code></td></tr>
+    <tr><td>Load weights</td><td>One F32 file; skip <code>.attn.bias</code></td><td>Four BF16 files via <code>weight_map</code></td></tr>
+    <tr><td>Embed</td><td><code>wte[ids] + wpe[0..T−1]</code> → check <code>hidden.0</code></td><td><code>embed_tokens[ids]</code> only</td></tr>
+    <tr><td>Norm</td><td>LayerNorm with weight and bias</td><td>RMSNorm with weight only</td></tr>
+    <tr><td>Q, K, V</td><td>One matmul with <code>c_attn</code> (as stored), split columns</td><td>Three matmuls with transposed weights; k and v are 1,024 wide</td></tr>
+    <tr><td>Positions in attention</td><td>none</td><td>Rotate q and k (RoPE) with Hugging Face's pairing: dimension i with i + 64</td></tr>
+    <tr><td>Attention</td><td>12 heads, scale 1/8, causal mask</td><td>32 query heads, 8 key/value heads, scale 1/√128, causal mask</td></tr>
+    <tr><td>Output projection, residual add</td><td><code>c_proj</code> + bias, then add</td><td><code>o_proj</code>, then add</td></tr>
+    <tr><td>MLP</td><td><code>gelu_new(x · c_fc + b) · c_proj + b</code></td><td><code>(silu(x · gateᵀ) × (x · upᵀ)) · downᵀ</code></td></tr>
+    <tr><td>Repeat</td><td>12 blocks → check <code>hidden.1</code> … <code>hidden.11</code></td><td>32 layers</td></tr>
+    <tr><td>Final norm, LM head</td><td><code>ln_f</code> → check <code>hidden.12</code>; logits = x · <code>wte</code>ᵀ → check <code>logits</code></td><td><code>norm</code>; logits = x · <code>lm_head</code>ᵀ</td></tr>
+  </table>
+  <div class="blk sage">
+    <span class="tag">In your engine</span>
+    <ul>
+      <li>Write the block once with the parts behind small switches (norm type, fused or separate q/k/v, MLP type, bias or not, position type, weight layout). Then GPT-2 and Llama are two configurations of one code path, and your GPT-2 golden tests keep protecting the shared parts when you add Llama.</li>
+      <li>The RoPE pairing is a classic Llama bug. Hugging Face's conversion script permutes the rows of <code>q_proj</code> and <code>k_proj</code> so that its <code>rotate_half</code> function pairs dimension i with dimension i + 64 within each 128-wide head. With these weights, pairing neighbours (0 with 1, 2 with 3) gives wrong output with no error.</li>
+      <li>An 8B model in BF16 needs about 16 GB just for weights, more than many laptops can spare. Plan to test the Llama path on a small model with the same architecture first, such as Llama 3.2 1B (about 2.5 GB in BF16).</li>
+    </ul>
+  </div>
+
+  <h2><span class="no">07</span>The engineer's view</h2>
+  <ul>
+    <li><strong>Memory is parameters × bytes.</strong> GPT-2 small: 498 MB in F32. Llama 3 8B: 16.06 GB in BF16, which is why it fits on one 80 GB GPU with room left for the cache of past keys and values, and why quantization (covered later) matters on smaller cards.</li>
+    <li><strong>Compute follows the matrices.</strong> A forward pass does about 2 FLOPs per weight per token (topic 1). The LM head counts too: for GPT-2 it is 38.6 million multiply-adds per token, more than five whole blocks (7.1 million weights each). Computing logits only for the last position saves that work for every other position in the prompt.</li>
+    <li><strong>The config decides the kernels.</strong> Norm type, activation, head counts and head size pick which kernels the engine runs, and head size in particular must be one the attention kernel supports (64 and 128 are both standard).</li>
+    <li><strong>Loading is part of serving.</strong> Reading 16 GB of shards at startup takes time, so engines typically memory-map the files and read tensors straight out of them, and when a model is split across GPUs each GPU can load just its own slice. The <code>weight_map</code> is what makes that possible without opening every file.</li>
+  </ul>
+
+  <h2><span class="no">08</span>Checklist</h2>
+  <div class="pair">
+    <div class="blk mint">
+      <span class="tag">Do this</span>
+      <ul>
+        <li>Draw the five stages with shapes for any new model before writing code: embed, N blocks, final norm, LM head, logits.</li>
+        <li>Read <code>config.json</code> field by field and write down every default you rely on.</li>
+        <li>List the tensors from the safetensors header and check your parameter count against the sum of their shapes.</li>
+        <li>Know each family's storage layout: (in, out) for GPT-2's <code>Conv1D</code>, (out, in) for <code>nn.Linear</code>.</li>
+        <li>Load sharded models through <code>weight_map</code>, never by assuming which layers are in which file.</li>
+      </ul>
+    </div>
+    <div class="blk peach">
+      <span class="tag">Common mistakes</span>
+      <ul>
+        <li>Forgetting to transpose (or transposing twice); square matrices hide it.</li>
+        <li>Looking for <code>lm_head.weight</code> in GPT-2, or tying Llama 3 8B's head to its embedding.</li>
+        <li>Loading <code>h.N.attn.bias</code> as a weight, or filtering it out with a test that also drops <code>c_attn.bias</code>.</li>
+        <li>Pairing RoPE dimensions as neighbours with Hugging Face weights, which expect i with i + 64.</li>
+        <li>Adding biases to Llama, or forgetting them in GPT-2.</li>
+      </ul>
+    </div>
+  </div>
+  <div class="blk sky">
+    <span class="tag">Say it in an interview</span>
+    <ul>
+      <li>"A decoder-only LLM is embed, N pre-norm blocks of attention and MLP on a residual stream, a final norm and an LM head. GPT-2 and Llama share that skeleton; Llama swaps in RMSNorm, RoPE, SwiGLU, grouped key/value heads, no biases and an untied head."</li>
+      <li>"Llama 3 8B is 8.03 billion parameters, about 16 GB in BF16, and 70% of it is MLP. The embedding and LM head are 525 million each."</li>
+      <li>"When I bring up a new model I start from config.json and the safetensors headers: the shapes tell me the layout, and the parameter count must match the sum of the shapes before I trust the loader."</li>
+    </ul>
+  </div>
+
+  <div class="next">
+    <a href="17-residual-stream-transformer-block.html">← Previous<b>17 · Residual stream and the Transformer block</b></a>
+    <a href="19-mixture-of-experts.html" style="text-align:right">Next<b>19 · Mixture of Experts (MoE) architecture</b></a>
+  </div>
+</div>
+<script src="../assets/site.js?v=1"></script>
+<script>{{MAP_JS}}</script>
+<script>{{CALC_JS}}</script>
+</body>
+</html>

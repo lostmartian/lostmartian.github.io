@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Mixture of Experts (MoE) architecture · Inference Engineering</title>
+<script src="../assets/theme.js?v=10"></script>
+<link rel="stylesheet" href="../assets/site.css?v=4">
+<link rel="stylesheet" href="../assets/note.css?v=2">
+<style>
+  .note pre.code { font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; line-height: 1.55; background: var(--stone); border: 1px solid var(--stone-line); border-radius: 12px; padding: 14px 18px; margin: 16px 0; overflow-x: auto; }
+  .note pre.code .out { color: var(--mint-ink); }
+  .note pre.code .cm { color: var(--faint); }
+  .ctl { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin: 14px 0 0; font-size: 14px; color: var(--soft); }
+  .ctl label { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 240px; }
+  .ctl input[type=range] { flex: 1; min-width: 120px; max-width: 420px; accent-color: var(--mint-strong); }
+  .ctl .tv { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 15px; color: var(--ink); min-width: 30px; }
+  .btn { font: 13px Inter, -apple-system, sans-serif; color: var(--sky-ink); background: var(--sky); border: 1px solid var(--sky-line); border-radius: 999px; padding: 5px 14px; cursor: pointer; }
+  .btn:disabled { opacity: 0.45; cursor: default; }
+  .btn.on { color: var(--mint-ink); background: var(--mint); border-color: var(--mint-line); }
+  .stepcap { font-size: 15px; color: var(--ink); background: var(--stone); border: 1px solid var(--stone-line); border-radius: 10px; padding: 11px 15px; margin-top: 12px; min-height: 50px; }
+  .stepcap .n { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 13px; color: var(--faint); margin-right: 8px; }
+  .readout .soft { color: var(--soft); }
+  .readout .warn { color: var(--peach-ink); font-weight: 600; }
+  .fade { transition: opacity 0.35s ease; }
+  @media (prefers-reduced-motion: reduce) { .fade { transition: none; } }
+</style>
+</head>
+<body>
+<div class="page note">
+  <div class="top">
+    <span class="crumbs"><a href="../index.html">Learning Log</a><span>/</span><a href="../inference.html">Inference Engineering</a></span>
+    <button class="theme" type="button" id="theme" aria-label="Switch between light and dark mode" title="Light / dark"></button>
+  </div>
+
+  <p class="kicker">Topic 19 · The Transformer</p>
+  <h1>Mixture of Experts (MoE) architecture</h1>
+  <p class="lede">A Mixture-of-Experts model keeps many copies of the feed-forward block, called experts, and lets a small router pick a few of them for each token, so it stores a huge model but runs only a small slice of it per token.</p>
+  <p class="meta"><span><b>20 min</b></span><span>Go deeper: <a href="https://arxiv.org/abs/2401.04088" target="_blank" rel="noopener">Jiang et al. 2024, Mixtral of Experts</a></span><span><a href="https://arxiv.org/abs/2101.03961" target="_blank" rel="noopener">Fedus et al. 2021, Switch Transformers</a></span><span><a href="https://arxiv.org/abs/2412.19437" target="_blank" rel="noopener">DeepSeek-AI 2024, DeepSeek-V3 (section 2.1.2)</a></span></p>
+  <p class="meta"><span>Builds on: 2 FLOPs per parameter per token and memory-bound decode (topic 1), softmax (4), the feed-forward block (<a href="16-feed-forward-gelu-swiglu.html">16</a>), the Transformer block (<a href="17-residual-stream-transformer-block.html">17</a>), config files and weight layout (<a href="18-decoder-only-llm.html">18</a>).</span></p>
+
+  <div class="blk sky">
+    <span class="tag">In short</span>
+    <ul>
+      <li>An MoE layer replaces the one feed-forward block (FFN) of a Transformer layer with <strong>N experts</strong> (N separate FFNs) and a <strong>router</strong>: a tiny matrix that scores every expert for every token.</li>
+      <li>Each token is sent to only its <strong>top-k</strong> experts (Mixtral: 2 of 8; DeepSeek-V3: 8 of 256, plus one shared expert that every token uses). The outputs of those experts are mixed using the router's scores as weights.</li>
+      <li>This splits the model's size into two numbers: <strong>total parameters</strong>, which must all sit in GPU memory, and <strong>active parameters</strong>, which are the ones a token actually uses. Mixtral 8x7B has 46.7 B total but only 12.9 B active.</li>
+      <li>For serving, MoE is <strong>cheap in FLOPs but heavy in memory</strong>. During decode, the tokens of a batch scatter over different experts, so each expert sees only a few tokens. Routers are trained with <strong>load balancing</strong> so that no expert is swamped or left idle.</li>
+    </ul>
+  </div>
+
+  <h2><span class="no">01</span>The problem: every parameter costs work on every token</h2>
+  <p>Bigger language models generally know more and reason better. The trouble is that in an ordinary Transformer, which we call a <strong>dense</strong> model, every parameter takes part in every token. Topic 1 gave the rule of thumb: a forward pass costs about <strong>2 FLOPs per parameter per token</strong> (one multiply and one add). So if you make the model ten times bigger, every token costs ten times more compute, and every decode step has to read ten times more bytes of weights from memory.</p>
+  <p>Here is the question that MoE answers: <em>can a model hold the knowledge of a very large network but pay, per token, for only a small one?</em></p>
+  <p>To find where to save, look at where the parameters live. In topic 16 you saw that the feed-forward block holds most of them. For one layer of Mistral 7B, attention has 41.9 M parameters and the FFN has 176.2 M, so <strong>the FFN is 81% of the layer</strong>. If we can make the FFN "big but only partly used", we save most of the work. That is exactly what MoE does, and it leaves attention alone.</p>
+
+  <h2><span class="no">02</span>The idea: many experts and a router</h2>
+  <p>Take the single FFN of a layer and make N copies of it, each with its own, independently trained weights. Each copy is called an <strong>expert</strong>. In front of them sits a <strong>router</strong> (also called the <em>gate</em>): a small matrix that looks at the token's vector and gives every expert a score, a single number saying "how suitable is this expert for this token". The token is then processed by only the <strong>k</strong> experts with the highest scores, and their outputs are added together, each multiplied by a weight that comes from the scores.</p>
+  <p>An everyday picture helps here. Think of a hospital with 8 specialist doctors and a reception desk. Every patient (token) is assessed at reception (the router) and sent to the 2 most suitable doctors (top-2), whose opinions are combined. The hospital pays all 8 doctors' salaries (memory: every expert must be stored), but each patient takes up only 2 doctors' time (compute). <strong>The analogy breaks in one important way:</strong> real experts do not become specialists in human topics such as "medicine" or "law". The Mixtral authors looked for topic patterns and report that they "do not observe obvious patterns in the assignment of experts based on the topic". What they did find was syntactic regularity; for example, indentation tokens in code tend to go to the same experts. The specialities are learned during training and are rarely easy to name.</p>
+  <figure class="fig">
+    {{FIG_LAYER}}
+    <figcaption><b>Only the FFN changes.</b> On the left, a normal Transformer layer: every token goes through the one FFN. On the right, an MoE layer as in Mixtral: the router scores 8 experts, each token goes through its top 2, and their outputs are mixed. Attention, the norms and the residual connections (topic 17) are exactly the same as before. Shapes are for Mixtral 8x7B, with T tokens in the batch.</figcaption>
+  </figure>
+  <p>A few words you will see everywhere:</p>
+  <ul>
+    <li><strong>Expert</strong>: one complete FFN (in Mixtral, a SwiGLU block from topic 16 with three matrices). It has its own weights.</li>
+    <li><strong>Router</strong> or <strong>gate</strong>: a matrix of shape (d, N) that turns a token's vector into N scores, one per expert. These raw scores are the <strong>router logits</strong>.</li>
+    <li><strong>Top-k</strong>: keep only the k largest scores. The chosen experts are the token's <em>routed</em> experts for this layer.</li>
+    <li><strong>Gate weights</strong>: the k numbers, adding up to 1, that say how much each chosen expert's output counts.</li>
+    <li><strong>Sparse activation</strong>: for any one token, most of the model's weights are not used. "Sparse" means "mostly zeros": the router's weights on the unchosen experts are exactly zero.</li>
+  </ul>
+  <p>Note that routing happens <strong>per token and per layer</strong>. The token "cat" might use experts 3 and 5 in layer 0 and experts 1 and 6 in layer 1. Each layer has its own router and its own experts.</p>
+
+  <h2><span class="no">03</span>Watch a router at work</h2>
+  <figure class="fig">
+    <p class="fig-hint">Press Next (or Play) to send each token of the sentence through the router. The bars are that token's router probabilities for the 8 experts; the two tallest win.</p>
+    <div id="rt-box"></div>
+    <div class="ctl"><button class="btn" type="button" id="rt-prev">← Prev</button><button class="btn" type="button" id="rt-next">Next →</button><button class="btn" type="button" id="rt-play">Play</button><button class="btn" type="button" id="rt-reset">Reset</button></div>
+    <div class="stepcap" id="rt-cap"></div>
+    <figcaption><b>A toy router with 8 experts and top-2.</b> The token vectors and router weights here are random (seed 14), not from a trained model, so only the mechanics are real: score, softmax, keep the top 2, renormalise. Watch the counters under each expert: by the end, one expert has 5 tokens and two have none. That uneven load is the problem that section 08 is about.</figcaption>
+  </figure>
+
+  <h2><span class="no">04</span>A worked example with real numbers</h2>
+  <p>Let us route one token by hand. The model is tiny: the token vector has d = 4 numbers, there are 4 experts, and we use top-2. Each expert is a small two-layer network (4 → 8 → 4 with ReLU), so it takes 4 numbers in and gives 4 numbers out, just like a real FFN keeps the width d.</p>
+{{CODE_WORKED}}
+  <p>Now go through it one step at a time and say what each step means.</p>
+  <ol>
+    <li><strong>Router logits.</strong> The token vector is multiplied by the router matrix: <code>x @ W_router</code> gives one score per expert, <code>[0.72, −0.73, 1.73, −0.13]</code>. For example, the score of expert 2 is 1.0 × 0.9 + (−0.5) × (−0.4) + 0.3 × 0.5 + 0.8 × 0.6 = 0.9 + 0.2 + 0.15 + 0.48 = <strong>1.73</strong>. It is just a dot product (topic 1), one per expert.</li>
+    <li><strong>Softmax.</strong> The scores become probabilities that add up to 1 (topic 4): <code>[0.227, 0.053, 0.623, 0.097]</code>. Expert 2 is the clear favourite and expert 0 is second.</li>
+    <li><strong>Top-2.</strong> Keep the two largest: experts <strong>2 and 0</strong>. Experts 1 and 3 are not run at all for this token. This is where the compute is saved.</li>
+    <li><strong>Renormalise.</strong> The two kept probabilities, 0.623 and 0.227, add up to only 0.850, so divide each by 0.850 to get gate weights that add up to 1: <strong>0.733 and 0.267</strong>.</li>
+    <li><strong>Run the chosen experts.</strong> Expert 2 outputs <code>[0.098, −1.002, −0.381, −0.108]</code> and expert 0 outputs <code>[−0.232, 0.145, −1.112, −0.733]</code>.</li>
+    <li><strong>Weighted sum.</strong> The layer's output is 0.733 × (expert 2's output) + 0.267 × (expert 0's output). For the first number: 0.733 × 0.098 + 0.267 × (−0.232) = 0.072 − 0.062 = <strong>0.010</strong>. The full output is <code>[0.010, −0.696, −0.576, −0.275]</code>, which has the same width (4) as the input, so it can be added to the residual stream exactly like a normal FFN's output.</li>
+  </ol>
+  <div class="blk butter">
+    <span class="tag">Two orders, same answer</span>
+    <p>The Mixtral paper writes the gate as <code>Softmax(TopK(x · W_g))</code>: first keep the top-k <em>logits</em>, then softmax over just those. Hugging Face's Mixtral code does softmax over all experts first, then top-k, then divides by the sum. The last line of the code above checks that both orders give the same <strong>0.733 / 0.267</strong>, and they always will, because softmax only cares about differences between the kept scores. Not every model renormalises, though, and not every model uses softmax: always check the config (DeepSeek-V3's has <code>scoring_func: sigmoid</code>, <code>norm_topk_prob: true</code> and a <code>routed_scaling_factor</code> of 2.5).</p>
+  </div>
+
+  <h2><span class="no">05</span>The general rule, with real shapes</h2>
+  <div class="formula"><span>y = Σ<sub>i ∈ top-k</sub> g<sub>i</sub> · E<sub>i</sub>(x)</span><span class="say">g = renormalised softmax(x · W<sub>router</sub>) over the top-k experts</span></div>
+  <p>In words: <strong>x</strong> is one token's vector coming out of the attention half of the layer (after the norm); <strong>W<sub>router</sub></strong> is the router matrix, with one column per expert; <strong>E<sub>i</sub>(x)</strong> is what expert number i outputs for this token; <strong>g<sub>i</sub></strong> is that expert's gate weight; and the sum runs over only the k chosen experts. Every other expert contributes exactly zero and is never computed.</p>
+  <p>Here is the whole MoE layer for Mixtral 8x7B, with T tokens in the batch (d = 4,096, 8 experts, top-2, each expert a SwiGLU FFN of width 14,336):</p>
+  <table class="tbl">
+    <tr><th>Step</th><th>What happens</th><th>Shape</th></tr>
+    <tr><td>Input</td><td>The tokens' vectors after attention and the norm</td><td class="mono">(T, 4096)</td></tr>
+    <tr><td>Router logits</td><td>x @ W<sub>router</sub>, stored as <code>gate.weight</code> (8, 4096)</td><td class="mono">(T, 8)</td></tr>
+    <tr><td>Top-2 and gates</td><td>Two expert numbers and two weights per token</td><td class="mono">(T, 2) and (T, 2)</td></tr>
+    <tr><td>Group by expert</td><td>For expert e, collect the rows of the tokens that picked e</td><td class="mono">(T<sub>e</sub>, 4096), with ΣT<sub>e</sub> = 2T</td></tr>
+    <tr><td>Run each expert</td><td>SwiGLU: <code>w1</code>, <code>w3</code> (14336, 4096) up, <code>w2</code> (4096, 14336) down</td><td class="mono">(T<sub>e</sub>, 14336) → (T<sub>e</sub>, 4096)</td></tr>
+    <tr><td>Scatter back</td><td>Multiply each result by its gate weight and add it to its token's row</td><td class="mono">(T, 4096)</td></tr>
+  </table>
+  <p>The two middle steps are where MoE code differs from dense code. A dense FFN is one big matrix multiplication over all T rows. An MoE layer must first <strong>sort tokens into groups</strong>, one group per expert (T<sub>e</sub> is the number of tokens that picked expert e), run 8 smaller multiplications, and then put the results back in the right rows. Hugging Face's reference code does this with a plain loop over the experts; fast engines use special "grouped" kernels that run all the groups at once (covered later).</p>
+  <p>The router itself is tiny: 4,096 × 8 = 32,768 parameters per layer, against 176 M for each expert. It costs almost nothing to run.</p>
+
+  <h2><span class="no">06</span>Total parameters versus active parameters</h2>
+  <p>An MoE model has two sizes, and you must always ask which one somebody means.</p>
+  <ul>
+    <li><strong>Total parameters</strong> are everything stored in the checkpoint: shared parts (embeddings, attention, norms, routers) plus <em>all</em> experts. This decides <strong>memory</strong>.</li>
+    <li><strong>Active parameters</strong> are what one token actually uses: shared parts plus only k experts per layer. This decides <strong>compute</strong> (about 2 FLOPs per active parameter per token).</li>
+  </ul>
+  <p>The name "8x7B" misleads many people into thinking Mixtral has 56 B parameters. It has 46.7 B, because only the FFNs are copied 8 times; attention and the embeddings exist once. Mixtral has exactly the shape of Mistral 7B (same width, layers and attention), with its one FFN per layer replaced by 8 experts. So the total is Mistral 7B's 7.24 B plus 7 extra FFNs in each of 32 layers: 7.24 B + 7 × 32 × 176.2 M = <strong>46.70 B</strong>. That matches the checkpoint exactly: its index file lists 93,405,585,408 bytes, which at 2 bytes per BF16 number is 46,702,792,704 parameters.</p>
+  <figure class="fig">
+    <p class="fig-hint">Drag the two sliders. The model keeps Mixtral's shape (32 layers, width 4,096, each expert 176.2 M parameters per layer); only the number of experts and k change.</p>
+    <div id="ex-box"></div>
+    <div class="ctl"><label>Experts N <input type="range" id="ex-n" min="1" max="32" step="1" value="8" aria-label="Number of experts"><span class="tv" id="ex-nv">8</span></label><label>Top-k <input type="range" id="ex-k" min="1" max="8" step="1" value="2" aria-label="Experts used per token"><span class="tv" id="ex-kv">2</span></label></div>
+    <div class="readout" id="ex-out"></div>
+    <figcaption><b>Memory follows N; compute follows k.</b> Adding experts makes the model store more but leaves the cost per token unchanged. Raising k makes each token pay for more experts. At N = 1 you get dense Mistral 7B; at N = 8, k = 2 you get Mixtral 8x7B; at k = N, every expert runs and the "sparse" model costs as much as a dense one of the same size.</figcaption>
+  </figure>
+  <table class="tbl">
+    <tr><th>Model</th><th>Experts per MoE layer</th><th class="num">Used per token</th><th class="num">Total</th><th class="num">Active</th><th>Source</th></tr>
+    <tr><td>Mixtral 8x7B</td><td>8 routed (SwiGLU, 14,336 wide), in all 32 layers</td><td class="num">2</td><td class="num">46.7 B</td><td class="num">12.9 B</td><td>HF config and index; paper says "47B" and "13B active"</td></tr>
+    <tr><td>DeepSeek-V3</td><td>256 small routed (2,048 wide) + 1 shared, in 58 of 61 layers</td><td class="num">8 + 1 shared</td><td class="num">671 B</td><td class="num">37 B</td><td>Paper abstract; HF config</td></tr>
+    <tr><td>Jamba v0.1</td><td>16 routed, in every other layer (topic <a href="20-sliding-window-hybrid-attention.html">20</a>)</td><td class="num">2</td><td class="num">52 B</td><td class="num">12 B</td><td>Paper; HF config</td></tr>
+  </table>
+  <p>DeepSeek-V3 shows two later refinements. First, it uses <strong>many small experts</strong> (256 experts, each only 2,048 wide) and picks 8 of them, which gives the router many more combinations to choose from. Second, it has a <strong>shared expert</strong>: one extra expert that every token always uses, meant to hold common knowledge so the routed experts don't all have to learn it again. Counting from its config, the experts make up about 98% of its 671 B parameters, and each token touches only 9 of the 257 experts in each MoE layer.</p>
+
+  <h2><span class="no">07</span>What this means for serving</h2>
+  <p>Now the engineer's question: what does an MoE model cost to run? The short answer is that the two halves of the cost come apart.</p>
+  <figure class="fig">
+    {{FIG_MEMCOMP}}
+    <figcaption><b>Stored versus used, in billions of parameters.</b> A dense model stores and uses the same amount. An MoE model stores far more than it uses per token. Mixtral needs memory for 46.7 B parameters (93.4 GB in BF16, more than one 80 GB GPU holds) but computes like a 13 B model. DeepSeek-V3 must hold 671 B parameters, which is about 671 GB even in its native 8-bit FP8 format, more than eight 80 GB GPUs hold together, yet each token costs about as much compute as a 37 B dense model.</figcaption>
+  </figure>
+  <p>So <strong>MoE is cheap in FLOPs but heavy in memory</strong>. You buy GPUs for the total and get the speed of the active part. That is a good deal when you have plenty of memory, and a bad one when memory is the scarce resource.</p>
+  <h3>The decode problem: the batch gets split up</h3>
+  <p>Recall from topic 1 that decode is <strong>memory-bound</strong>: at each step, the GPU must read the weights from memory, and reading takes longer than the maths. Batching helps a dense model because one read of a weight matrix serves every token in the batch. With 16 tokens in the batch, each weight byte that is read does 16 tokens' worth of work.</p>
+  <p>MoE breaks this. The 16 tokens each pick their own 2 experts, so they scatter. Each expert now receives only a few tokens, but the GPU still has to read that expert's whole weight matrix to serve them. Try it:</p>
+  <figure class="fig">
+    <p class="fig-hint">Drag the batch size. Each dot is one token, placed in the two experts it picked. Press "New batch" to draw a different random batch.</p>
+    <div id="bt-box"></div>
+    <div class="ctl"><label>Tokens in the batch <input type="range" id="bt-b" min="1" max="64" step="1" value="4" aria-label="Batch size"><span class="tv" id="bt-bv">4</span></label><button class="btn" type="button" id="bt-new">New batch</button></div>
+    <div class="readout" id="bt-out"></div>
+    <figcaption><b>One Mixtral MoE layer at one decode step.</b> Assumes every token picks 2 different experts uniformly at random, which is what a well-balanced router aims for; real traffic is lumpier. The "on average" numbers use the exact formula: an expert is skipped by one token with probability 21/28 = 0.75, so the expected number of experts used is 8 × (1 − 0.75<sup>B</sup>). Bytes are BF16 weights for all 32 layers.</figcaption>
+  </figure>
+  <p>Read the numbers from left to right. With one token, decode reads only the active 12.9 B parameters (25.8 GB), which is great. By 16 tokens, nearly all 8 experts are needed in every layer, so the step reads almost the <strong>whole 93 GB</strong> of weights, just like a dense 47 B model, while each expert does the work of only about 4 tokens. A dense model with batch 16 would have each weight serve all 16. In other words, <strong>an MoE model needs a much bigger batch before its weights are used efficiently.</strong> That is why large MoE deployments gather huge batches and spread the experts over many GPUs, so that each GPU holds a few experts and receives many tokens for them. This is called <strong>expert parallelism</strong> and gets its own topic later (topic 95).</p>
+  <div class="blk mint">
+    <span class="tag">Engineer's view</span>
+    <ul>
+      <li><strong>Memory:</strong> plan for the total. Mixtral 8x7B in BF16 is 93.4 GB of weights before any KV cache, so it needs at least two 80 GB GPUs or quantization.</li>
+      <li><strong>Compute:</strong> plan for the active. Prefill (the prompt, many tokens at once) is compute-bound, and there MoE shines: 2 × 12.9 B ≈ 26 GFLOPs per token instead of 93 for a dense 46.7 B model.</li>
+      <li><strong>Decode:</strong> at small batches you read only the active experts; at medium batches you read almost everything but feed each expert few tokens. Throughput per GPU depends on getting enough tokens per expert.</li>
+      <li><strong>Shapes change every step:</strong> how many tokens each expert gets depends on the router, so it changes from step to step. Kernels and memory planning must cope with uneven, unpredictable group sizes.</li>
+    </ul>
+  </div>
+
+  <h2><span class="no">08</span>Load balancing: keeping every expert busy</h2>
+  <p>Here is the problem. At the start of training the router is random. Whichever experts happen to get more tokens early also get more training, become a bit better, and so the router sends them even more tokens. Left alone, the router can <strong>collapse</strong> onto a few favourite experts while the rest sit unused. That wastes the parameters (the idle experts learn nothing) and, at serving time, overloads whichever GPU holds the popular experts while others wait.</p>
+  <figure class="fig">
+    {{FIG_BALANCE}}
+    <figcaption><b>Share of tokens per expert, collapsed versus balanced (4 experts).</b> The left case is the one in the numbers below: expert 0 gets every token. A balanced router gives each expert about a quarter. The auxiliary loss is 2.8 times higher on the left, so training pushes away from it.</figcaption>
+  </figure>
+  <p>There are two main fixes.</p>
+  <ul>
+    <li><strong>An auxiliary loss</strong> (Switch Transformer; Hugging Face's Mixtral training code has one too). Next to the normal "predict the next token" loss, training adds a small penalty that grows when the load is uneven: α · N · Σ<sub>i</sub> f<sub>i</sub> · P<sub>i</sub>. In words: for each expert i, f<sub>i</sub> is the fraction of tokens actually sent to it and P<sub>i</sub> is the average router probability it received; multiply them, add over the experts, and scale by the number of experts N and a small weight α. With 4 experts, a perfectly balanced router (every f and P equal to 0.25) gives N · Σ f · P = <strong>1.0</strong>. A collapsed router that sends every token to expert 0 with average probabilities (0.7, 0.1, 0.1, 0.1) gives <strong>2.8</strong>. Switch Transformer used α = 0.01, and Mixtral's config lists <code>router_aux_loss_coef: 0.02</code> (the Mixtral paper itself does not say how its router was balanced).</li>
+    <li><strong>A bias on each expert</strong> (DeepSeek-V3's "auxiliary-loss-free" balancing). Each expert gets a bias number that is added to its score <em>only when choosing</em> the top-k; the gate weights still come from the original scores. After each training step, the bias of an overloaded expert is lowered a little and the bias of an underloaded one is raised, so traffic drifts towards the quiet experts without adding a second goal to the loss. (DeepSeek-V3 also keeps a very small balance loss per sequence.)</li>
+  </ul>
+  <p>Older MoE systems also used an <strong>expert capacity</strong>: a fixed maximum number of tokens per expert per batch. In Switch Transformer, tokens beyond the capacity are <em>dropped</em>: they skip the FFN and pass through on the residual connection unchanged. DeepSeek-V3 says it drops no tokens in training or inference. Inference engines generally do not drop tokens, because dropping changes the model's output.</p>
+  <p>Balancing is learned during training, but at inference the traffic is whatever users send. A batch full of, say, code or one language can still crowd a few experts. Handling hot experts across many GPUs (for example by replicating them) belongs to the expert-parallelism topics later (95 and 96).</p>
+
+  <h2><span class="no">09</span>In your engine</h2>
+  <div class="blk sage">
+    <span class="tag">In your engine</span>
+    <p><strong>GPT-2 is a dense model: it has no experts and no router.</strong> Every one of its 12 blocks has exactly one MLP, and every token goes through it. In your <code>model.safetensors</code>, block N's MLP is <code>h.N.mlp.c_fc.weight</code> (768, 3072) with <code>h.N.mlp.c_fc.bias</code> (3072), then GELU, then <code>h.N.mlp.c_proj.weight</code> (3072, 768) with <code>h.N.mlp.c_proj.bias</code> (768). GPT-2 stores these as (in, out). Your golden hidden states after each block already check this MLP; nothing about MoE changes them.</p>
+    <p>To run a Mixtral-style MoE later, the engine would need to add:</p>
+    <ul>
+      <li>a <strong>router matmul</strong> per layer: <code>model.layers.N.block_sparse_moe.gate.weight</code> is (8, 4096), stored as (out, in), which is the opposite orientation to GPT-2's (in, out), so transpose it or swap the multiplication order;</li>
+      <li>a <strong>top-k and renormalise</strong> step per token, keeping the expert numbers and gate weights;</li>
+      <li>a <strong>group, run, scatter</strong> loop: for each expert, gather the rows of the tokens that chose it, run its SwiGLU (<code>experts.E.w1</code> and <code>w3</code> are (14336, 4096), <code>w2</code> is (4096, 14336)), multiply by the gate weight, and add the result back into the right rows;</li>
+      <li>a loader that keeps <strong>all</strong> experts in memory, even though each token uses two.</li>
+    </ul>
+    <p>The classic bugs: adding an expert's output to the wrong token's row after grouping (everything still runs, the text just gets worse), forgetting or wrongly applying the renormalisation, and starting the sum from the input instead of from zero (the residual connection already adds the input once).</p>
+  </div>
+
+  <h2><span class="no">10</span>Engineer's checklist</h2>
+  <div class="pair">
+    <div class="blk mint">
+      <span class="tag">Do this</span>
+      <ul>
+        <li>Read the config for <code>num_local_experts</code> / <code>n_routed_experts</code>, <code>num_experts_per_tok</code>, shared experts, which layers are MoE (DeepSeek-V3's <code>first_k_dense_replace: 3</code> keeps the first 3 dense), and whether top-k weights are renormalised.</li>
+        <li>Size memory from the total parameters, and estimate prefill compute from the active parameters.</li>
+        <li>For decode, think in tokens per expert, not just tokens per batch.</li>
+        <li>Watch expert load in production: the per-expert token counts tell you about hot spots.</li>
+      </ul>
+    </div>
+    <div class="blk peach">
+      <span class="tag">Common mistakes</span>
+      <ul>
+        <li>Reading "8x7B" as 56 B parameters. It is 46.7 B, because only the FFNs are copied.</li>
+        <li>Quoting only the active count when planning GPUs. A "37 B active" model still needs memory for 671 B.</li>
+        <li>Expecting decode to be 3.6 times cheaper than dense just because active is 3.6 times smaller than total. At realistic batch sizes, nearly all experts are read anyway.</li>
+        <li>Believing each expert is a human-readable topic specialist. Measured routing does not show that.</li>
+      </ul>
+    </div>
+  </div>
+  <div class="blk sky">
+    <span class="tag">Say it in an interview</span>
+    <ul>
+      <li>"MoE replaces the FFN with N experts and a router that picks the top-k per token, so the parameter count splits into total, which sets memory, and active, which sets FLOPs. Mixtral is 46.7 B total and 12.9 B active."</li>
+      <li>"At decode, the batch scatters over experts. By batch 16, Mixtral reads nearly all its weights each step while each expert handles about 4 tokens, so MoE needs larger batches, and usually expert parallelism, to be efficient."</li>
+      <li>"Routers collapse without load balancing. Switch Transformer uses an auxiliary loss; DeepSeek-V3 adjusts a per-expert bias that affects only which experts are selected."</li>
+    </ul>
+  </div>
+
+  <div class="next">
+    <a href="18-decoder-only-llm.html">← Previous<b>18 · Decoder-only LLM architecture</b></a>
+    <a href="20-sliding-window-hybrid-attention.html" style="text-align:right">Next<b>20 · Sliding-window and hybrid attention</b></a>
+  </div>
+</div>
+<script src="../assets/site.js?v=1"></script>
+<script>{{JS}}</script>
+</body>
+</html>

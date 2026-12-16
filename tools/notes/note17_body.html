@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Residual stream and the Transformer block · Inference Engineering</title>
+<script src="../assets/theme.js?v=10"></script>
+<link rel="stylesheet" href="../assets/site.css?v=4">
+<link rel="stylesheet" href="../assets/note.css?v=2">
+<style>
+  .note pre.code { font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; line-height: 1.55; background: var(--stone); border: 1px solid var(--stone-line); border-radius: 12px; padding: 14px 18px; margin: 16px 0; overflow-x: auto; }
+  .note pre.code .out { color: var(--mint-ink); }
+  .wctl { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 12px 0 0; font-size: 14px; color: var(--soft); }
+  .wctl input[type=range] { flex: 1; max-width: 520px; accent-color: var(--mint-strong); }
+  .wctl .tv { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 14px; color: var(--ink); min-width: 80px; }
+  .wbtn { font: inherit; font-size: 14px; padding: 5px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--ink); cursor: pointer; }
+  .wbtn:hover:not(:disabled) { background: var(--hover); }
+  .wbtn:disabled { opacity: 0.4; cursor: default; }
+  .wbtn.on { background: var(--mint); border-color: var(--mint-line); color: var(--mint-ink); font-weight: 600; }
+  .wbtn.mono { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 13px; }
+  .wcount { font-size: 13px; color: var(--faint); margin-left: 6px; }
+  .wcap { font-size: 15px; background: var(--stone); border: 1px solid var(--stone-line); border-radius: 10px; padding: 12px 16px; margin-top: 12px; min-height: 76px; }
+  #rs-svg .rs-g { transition: opacity 0.4s ease; opacity: 0.55; }
+  #rs-svg .rs-g.rs-later { opacity: 0.12; }
+  #rs-svg .rs-g.rs-on { opacity: 1; }
+  #gx-svg .gx-col { cursor: pointer; }
+  #gx-svg .gx-hit { fill: transparent; }
+  #gx-svg .gx-col:hover .gx-hit { fill: var(--hover); }
+  .mxrow { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; min-height: 190px; }
+  .mx { border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; background: var(--bg); }
+  .mx.mx-s { border-color: var(--mint-line); background: var(--mint); }
+  .mx-t { font-size: 13.5px; font-weight: 600; }
+  .mx-s2 { font-size: 12px; color: var(--faint); margin-bottom: 4px; }
+  .mx table { border-collapse: separate; border-spacing: 2px; font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 12.5px; }
+  .mx td { padding: 3px 6px; text-align: right; border-radius: 4px; min-width: 44px; font-variant-numeric: tabular-nums; }
+  .mx th { font-weight: 400; color: var(--faint); font-size: 11.5px; padding: 0 6px 0 0; text-align: right; }
+  .mx-op { font-size: 14px; color: var(--soft); font-weight: 600; }
+  @media (prefers-reduced-motion: reduce) { #rs-svg .rs-g { transition: none; } }
+</style>
+</head>
+<body>
+<div class="page note">
+  <div class="top">
+    <span class="crumbs"><a href="../index.html">Learning Log</a><span>/</span><a href="../inference.html">Inference Engineering</a></span>
+    <button class="theme" type="button" id="theme" aria-label="Switch between light and dark mode" title="Light / dark"></button>
+  </div>
+
+  <p class="kicker">Topic 17 · The Transformer</p>
+  <h1>Residual stream and the Transformer block</h1>
+  <p class="lede">A Transformer block never replaces what it is given. It reads a copy, works on it, and adds the result back. Once you see the model as one running sum that every layer adds to, the whole architecture, and your golden file, become easy to read.</p>
+  <p class="meta"><span><b>22 min</b></span><span>Go deeper: <a href="https://transformer-circuits.pub/2021/framework/index.html" target="_blank" rel="noopener">Elhage et al. 2021, A Mathematical Framework for Transformer Circuits (the "residual stream" view)</a></span><span><a href="https://arxiv.org/abs/1512.03385" target="_blank" rel="noopener">He et al. 2015, ResNet (where residual connections come from)</a></span><span><a href="https://github.com/huggingface/transformers/blob/v4.57.6/src/transformers/models/gpt2/modeling_gpt2.py" target="_blank" rel="noopener">Hugging Face transformers v4.57.6, modeling_gpt2.py</a></span></p>
+  <p class="meta"><span>Builds on: the forward pass (topic 3), embeddings (7), self-attention (<a href="10-self-attention.html">10</a>), multi-head attention (<a href="11-multi-head-attention.html">11</a>), causal masking (<a href="12-causal-masking.html">12</a>), learned positions (<a href="13-positional-encodings.html">13</a>), LayerNorm (<a href="15-layernorm-rmsnorm.html">15</a>) and the MLP (<a href="16-feed-forward-gelu-swiglu.html">16</a>).</span></p>
+
+  <div class="blk sky">
+    <span class="tag">In short</span>
+    <ul>
+      <li>A <strong>residual connection</strong> is one addition: <code>x = x + f(x)</code>. The layer <code>f</code> computes a change, and the change is added to its own input instead of replacing it.</li>
+      <li>This gives information and gradients a <strong>direct path</strong> through the whole network, which is why models with dozens of layers can be trained at all. At inference it means each block only adds a <strong>correction</strong>.</li>
+      <li>The <strong>residual stream</strong> is the (T, 768) array that flows from the embeddings to the final norm. Every sub-layer <em>reads</em> a normalised copy of it and <em>writes</em> its output back by adding.</li>
+      <li>A GPT-2 block is exactly two such edits: <code>x = x + attn(ln_1(x))</code>, then <code>x = x + mlp(ln_2(x))</code>. It has <strong>7,087,872</strong> parameters, and 12 of them make up 68% of the model.</li>
+      <li>In your golden file, <code>hidden.k</code> is the stream after k blocks, <code>hidden.0</code> is <code>wte + wpe</code>, and <code>hidden.12</code> already has the final norm <code>ln_f</code> applied.</li>
+    </ul>
+  </div>
+
+  <h2><span class="no">01</span>The problem: deep stacks forget</h2>
+  <p>A layer, in the sense of topic 3, is a function that takes a vector of numbers and returns a new vector. The simplest way to build a deep network is to chain layers, so that each output becomes the next input: <code>x₁ = f₁(x₀)</code>, then <code>x₂ = f₂(x₁)</code>, and so on. Call this a <strong>plain stack</strong>. GPT-2 small has 12 layers and Llama 3 8B has 32, so the chain is long. Two things go wrong in a long plain stack.</p>
+  <ul>
+    <li><strong>Information has to survive every layer.</strong> If layer 5 needs something from the original token, every layer before it must have carried that information forward. A layer that wants to "leave things alone" has to learn to copy its input exactly, which a random-looking matrix multiply is bad at.</li>
+    <li><strong>Training signals get multiplied many times.</strong> To train layer 1, the error at the output is sent back through every layer (the chain rule). At each layer it gets multiplied by roughly some factor. If the factor is a bit below 1, the signal fades to nothing after many layers (a <strong>vanishing gradient</strong>). If it is a bit above 1, it blows up (an <strong>exploding gradient</strong>).</li>
+  </ul>
+  <p>You won't train a model in this course, but the cure for these problems shapes every model you will serve, so it is worth seeing once. The experiment below stacks up to 48 small two-layer MLPs on a 64-number vector and measures two things: how much the output moves when you nudge the input, and how similar the output still is to the input.</p>
+<pre class="code">import numpy as np
+
+def gains(scale, residual, d=64, dff=256, L=48):
+    rng = np.random.default_rng(0)
+    x = rng.standard_normal(d)
+    J = np.eye(d)                                 <span class="cm"># d(output)/d(input), built up layer by layer</span>
+    out = []
+    for layer in range(L):
+        W1 = rng.standard_normal((dff, d)) * scale / np.sqrt(d)
+        W2 = rng.standard_normal((d, dff)) * scale / np.sqrt(dff)
+        h = W1 @ x
+        f = W2 @ np.maximum(h, 0)                 <span class="cm"># a tiny MLP: widen, ReLU, narrow</span>
+        Jf = W2 @ ((h &gt; 0)[:, None] * W1)
+        if residual:
+            x = x + 0.2 * f;  J = (np.eye(d) + 0.2 * Jf) @ J
+        else:
+            x = f;            J = Jf @ J
+        out.append(np.linalg.norm(J) / np.sqrt(d))   <span class="cm"># how much a nudge to the input moves x</span>
+    return out
+
+for name, scale, res in [("plain, scale 1.0", 1.0, False), ("plain, scale 1.7", 1.7, False), ("residual, 1.0  ", 1.0, True)]:
+    g = gains(scale, res)
+    print(name, " ".join(f"{g[i]:.3g}" for i in (0, 11, 47)))   <span class="cm"># after 1, 12 and 48 layers</span>
+
+<span class="out">plain, scale 1.0 0.642 0.00983 4.2e-08</span>
+<span class="out">plain, scale 1.7 1.86 3.34e+03 5.57e+14</span>
+<span class="out">residual, 1.0   1.01 1.13 1.6</span></pre>
+  <figure class="fig">
+    {{FIG_DEEP}}
+    <figcaption><b>Plain stacks are on a knife edge; residual stacks are not.</b> Left: with weights slightly too small, a nudge to the input is shrunk to 4 × 10⁻⁸ after 48 layers; slightly too big, it is magnified to 6 × 10¹⁴. With the residual connection it stays between 1 and 1.6. Right: after a single plain layer the output no longer resembles the input (the cosine wobbles between −0.25 and 0.28), while the residual stack still has a cosine of 0.59 after 48 layers. The 0.2 that scales each branch plays the role of GPT-2's own trick: it initialises every output projection <code>c_proj</code> with a standard deviation divided by √(2 × 12) ≈ 4.9, so each write starts small.</figcaption>
+  </figure>
+
+  <h2><span class="no">02</span>The fix: add, don't replace</h2>
+  <p>The fix is a single addition. Instead of <code>x = f(x)</code>, a residual layer computes</p>
+  <div class="formula"><span>x_new = x + f(x)</span><span class="say">x is the input vector, f is the layer, and f(x) is the change it proposes</span></div>
+  <p>The word <strong>residual</strong> means "what is left over": the layer only has to compute the <em>difference</em> between what it was given and what it wants, not the whole answer. The connection is also called a <strong>skip connection</strong>, because the input skips past the layer and is added back on the other side.</p>
+  <p>Here is one real row from the toy block in section 05. The token "the" enters with four numbers, and attention proposes a change. The new row is just the sum, number by number:</p>
+  <table class="tbl">
+    <tr><th></th><th class="num">number 1</th><th class="num">number 2</th><th class="num">number 3</th><th class="num">number 4</th></tr>
+    <tr><td>x (what came in)</td><td class="num">1.00</td><td class="num">−0.50</td><td class="num">2.00</td><td class="num">0.30</td></tr>
+    <tr><td>f(x) (the proposed change)</td><td class="num">0.69</td><td class="num">0.73</td><td class="num">−0.89</td><td class="num">1.02</td></tr>
+    <tr class="hl"><td>x + f(x) (what goes out)</td><td class="num">1.69</td><td class="num">0.23</td><td class="num">1.11</td><td class="num">1.32</td></tr>
+  </table>
+  <p>Why does such a small change fix both problems?</p>
+  <ul>
+    <li><strong>Doing nothing becomes easy.</strong> If a layer has nothing useful to add, it outputs zeros and the input passes through untouched. A plain layer would have to learn an exact copy.</li>
+    <li><strong>There is a direct path.</strong> The slope of <code>x + f(x)</code> with respect to <code>x</code> is <code>1 + (slope of f)</code>. That "1" is a path that skips the layer entirely. In a 48-layer residual stack, one path skips <em>every</em> layer, so the training signal always has a way back to the start, and the input always has a way to the end.</li>
+  </ul>
+  <div class="blk butter">
+    <span class="tag">An everyday picture</span>
+    <p>Think of a shared document that is passed around a team. In a plain stack, each person retypes the whole document from memory, and after 12 people little of the original survives. In a residual stack, each person only adds suggestions to the existing text, so the original is always there and every suggestion is kept. The picture breaks in one place: a "suggestion" here is a list of numbers that is <em>added</em>, so a layer can also cancel what an earlier layer wrote by adding the opposite.</p>
+  </div>
+  <p><strong>What this means at inference.</strong> Because each block adds a correction, the stream changes gradually. Your own golden file shows it: for every token after the first, the direction of the stream between one block's output and the next (<code>hidden.1</code> to <code>hidden.11</code>) has a cosine similarity of 0.88 to 0.99 (1.0 would mean "same direction"). The one exception is the first block, <code>h.0</code>, which writes about ten times the size of the embedding (section 06 lets you see this).</p>
+
+  <h2><span class="no">03</span>The residual stream</h2>
+  <p>Now change the point of view. Instead of "a vector that passes through layers", picture one array that flows from the start of the model to the end, while the layers sit beside it. This array is the <strong>residual stream</strong>. It has one row per token and one column per number in the model's width, so for GPT-2 small its shape is <strong>(T, 768)</strong>, where T is the number of tokens. Each sub-layer does the same two things:</p>
+  <ul>
+    <li><strong>Read:</strong> it takes a normalised copy of the stream (through a LayerNorm, topic 15). Reading never changes the stream.</li>
+    <li><strong>Write:</strong> it adds its output, which also has shape (T, 768), back into the stream.</li>
+  </ul>
+  <figure class="fig">
+    <p class="fig-hint">Press Play, or step with Next and Prev. The bright parts are what happens at this step; the line at the bottom shows what the stream contains so far.</p>
+    {{STREAM_SVG}}
+    <div class="wctl"><button class="wbtn" type="button" id="rs-prev">Prev</button><button class="wbtn" type="button" id="rs-play">Play</button><button class="wbtn" type="button" id="rs-next">Next</button><span class="wcount" id="rs-count"></span></div>
+    <div class="wcap" id="rs-cap"></div>
+    <figcaption><b>The stream is a running sum.</b> By the end it holds the embeddings plus every write from every sub-layer: in GPT-2 small, 1 + 24 pieces added together. Nothing in it was ever overwritten.</figcaption>
+  </figure>
+  <p>Three facts follow directly from this picture, and they explain a lot of design choices you'll see in model code:</p>
+  <ul>
+    <li><strong>Everyone uses the same width.</strong> Because every write is added to the stream, every sub-layer must end with a projection back to 768 numbers per token. That is why attention ends in <code>c_proj</code> (768 → 768) and the MLP ends in its own <code>c_proj</code> (3,072 → 768), whatever width they use inside.</li>
+    <li><strong>Only attention moves information between tokens.</strong> The norms and the MLP work on each row on its own. If token 3 needs something from token 1, an attention layer has to copy it over (topics 10 to 12).</li>
+    <li><strong>Later layers can read what any earlier layer wrote.</strong> The stream is shared, so block 9 sees the writes of blocks 0 to 8 directly, not only block 8's output.</li>
+  </ul>
+
+  <h2><span class="no">04</span>GPT-2's block, exactly</h2>
+  <p>Here is the heart of <code>GPT2Block.forward</code> in Hugging Face transformers v4.57.6, with the optional parts (caching, cross-attention) removed. The names <code>ln_1</code>, <code>attn</code>, <code>ln_2</code> and <code>mlp</code> match the tensor names in your <code>model.safetensors</code>.</p>
+<pre class="code">residual = hidden_states
+hidden_states = self.ln_1(hidden_states)            <span class="cm"># read: normalised copy</span>
+attn_output, _ = self.attn(hidden_states, ...)
+hidden_states = attn_output + residual              <span class="cm"># write: add back</span>
+
+residual = hidden_states
+hidden_states = self.ln_2(hidden_states)            <span class="cm"># read again</span>
+feed_forward_hidden_states = self.mlp(hidden_states)
+hidden_states = residual + feed_forward_hidden_states   <span class="cm"># write again</span></pre>
+  <p>Written as two lines of maths, with x standing for the stream of shape (T, 768):</p>
+  <div class="formula"><span>x = x + attn(ln_1(x))</span><span class="say">attention reads a normalised copy, and its output is added</span></div>
+  <div class="formula"><span>x = x + mlp(ln_2(x))</span><span class="say">the MLP reads a fresh normalised copy, and its output is added</span></div>
+  <p>The norm sits on the <em>branch</em>, at the input of each sub-layer, and never on the stream itself. This arrangement is called <strong>pre-norm</strong> (topic 15). The original 2017 Transformer used <strong>post-norm</strong>, <code>x = LN(x + f(x))</code>, which normalises the stream after every add. GPT-2 moved the norm to the input of each sub-block and added one final norm, <code>ln_f</code>, after the last block.</p>
+  <figure class="fig">
+    {{FIG_BLOCK}}
+    <figcaption><b>One GPT-2 block with the shape at every arrow.</b> The stream runs down the left and is only ever touched by the two ⊕ additions. Inside attention, the 2,304 columns from <code>c_attn</code> are the queries, keys and values side by side (768 each), split into 12 heads of 64 (topic 11). Every other number in the picture is the same for all 12 blocks; only the weights differ.</figcaption>
+  </figure>
+  <p>Counting the parameters of one block from the real tensor shapes:</p>
+  {{PARAM_TABLE}}
+  <p>The other 32% are the token embedding <code>wte</code> (50,257 × 768 = 38,597,376), the position embedding <code>wpe</code> (1,024 × 768 = 786,432) and the final norm <code>ln_f</code> (1,536). Topic <a href="18-decoder-only-llm.html">18</a> puts the whole model together.</p>
+  <div class="blk sage">
+    <span class="tag">In your engine</span>
+    <ul>
+      <li>For block N, load 12 tensors: <code>h.N.ln_1.weight/bias</code> (768), <code>h.N.attn.c_attn.weight</code> (768, 2304) and <code>.bias</code> (2304), <code>h.N.attn.c_proj.weight</code> (768, 768) and <code>.bias</code> (768), <code>h.N.ln_2.weight/bias</code> (768), <code>h.N.mlp.c_fc.weight</code> (768, 3072) and <code>.bias</code> (3072), <code>h.N.mlp.c_proj.weight</code> (3072, 768) and <code>.bias</code> (768). All are F32 in your file.</li>
+      <li>GPT-2 stores these weights as <strong>(in, out)</strong>, so a projection is <code>y = x · W + b</code> with no transpose. Llama stores (out, in); topic 18 compares the two.</li>
+      <li>The file also holds <code>h.N.attn.bias</code> with shape (1, 1, 1024, 1024). Despite its name it is not a weight: it is the saved causal mask (topic 12), which Hugging Face now rebuilds itself. Skip it when loading.</li>
+      <li>Write the block as a function that keeps two variables: the stream, which is only ever changed by <code>+=</code>, and a scratch value for the branch. If any line assigns the stream to something other than "stream plus branch output", that is a bug.</li>
+    </ul>
+  </div>
+
+  <h2><span class="no">05</span>One block by hand</h2>
+  <p>The step-through below runs GPT-2's block on a toy stream of 3 tokens with 4 numbers each, using one attention head of size 4 and an MLP that widens 4 → 16 → 4. The weights are small fixed random numbers. Every number on screen was computed by the same code that builds this page and checked against NumPy. Blue cells are positive, peach cells are negative, and the green-framed matrices are the stream.</p>
+  <figure class="fig">
+    <p class="fig-hint">Use Next and Prev to walk through the block one operation at a time.</p>
+    <div class="mxrow" id="bk-panels"></div>
+    <div class="wctl"><button class="wbtn" type="button" id="bk-prev">Prev</button><button class="wbtn" type="button" id="bk-next">Next</button><span class="wcount" id="bk-count"></span></div>
+    <div class="wcap" id="bk-cap"></div>
+    <figcaption><b>A block is two read-compute-add rounds.</b> Watch the green matrices: they change only at the two "+" steps. Every other step works on a copy.</figcaption>
+  </figure>
+
+  <h2><span class="no">06</span>Your golden file is a picture of the stream</h2>
+  <p>When you ran <code>model(ids, output_hidden_states=True)</code>, Hugging Face saved a snapshot of the residual stream at 13 points. Which 13 points matters for your tests, so here is the relevant part of <code>GPT2Model.forward</code> (v4.57.6), shortened:</p>
+<pre class="code">hidden_states = inputs_embeds + position_embeds     <span class="cm"># wte[ids] + wpe[0..T-1]</span>
+for i, block in enumerate(self.h):
+    all_hidden_states += (hidden_states,)          <span class="cm"># saved BEFORE block i runs</span>
+    hidden_states = block(hidden_states, ...)[0]
+hidden_states = self.ln_f(hidden_states)           <span class="cm"># final norm</span>
+all_hidden_states += (hidden_states,)              <span class="cm"># the 13th snapshot: after ln_f</span></pre>
+  <figure class="fig">
+    {{FIG_HIDDEN}}
+    <figcaption><b>Thirteen snapshots, one of them special.</b> Each snapshot is taken just before a block runs, so <code>hidden.1</code> is the output of <code>h.0</code>, and <code>hidden.11</code> is the output of <code>h.10</code>. The output of the last block, <code>h.11</code>, is never saved on its own: the loop ends, <code>ln_f</code> runs, and that result becomes <code>hidden.12</code>. (Dropout also runs on the embeddings, but in eval mode it does nothing.)</figcaption>
+  </figure>
+  <p>The explorer below reads the real numbers from your golden file. For each snapshot it shows the size of the stream for one token (its length, the square root of the sum of its 768 squared numbers) and the size of the change since the previous snapshot.</p>
+  <figure class="fig">
+    <p class="fig-hint">Pick a prompt and a token, then click a column or drag the slider. Each token is scaled to its own maximum, so compare shapes, not heights between tokens.</p>
+    {{EXPLORER}}
+    <figcaption><b>Computed with NumPy from <code>golden.safetensors</code></b> (your three prompts, every hidden state). The sizes are Euclidean lengths of 768-number rows.</figcaption>
+  </figure>
+  <p>Four things are worth noticing:</p>
+  <ul>
+    <li><strong>The first block writes a lot.</strong> For " are" in "How are you?", the stream has size 5.7 after the embeddings and 51.3 after <code>h.0</code>. After that, each block's change is between about 12 and 71, which is small compared with the stream, until the last block or two.</li>
+    <li><strong>The stream grows with depth.</strong> Because writes are added and rarely cancel, the stream gets longer layer after layer, from about 50 to about 290 for most tokens. That is fine, because every sub-layer reads it through a norm that rescales the copy.</li>
+    <li><strong>The first token is huge.</strong> The first position reaches a size of about 2,700 by <code>hidden.4</code> and about 3,100 by <code>hidden.10</code>, almost all of it in two of the 768 numbers (index 447 is about 2,900 and index 138 about 780 at <code>hidden.6</code> for "How"). This is a known GPT-2 behaviour called a <strong>massive activation</strong> (<a href="https://arxiv.org/abs/2402.17762" target="_blank" rel="noopener">Sun et al. 2024</a>): the model uses the first token as a place where attention can "park" when it has nothing better to look at. It is not a bug in your file.</li>
+    <li><strong><code>hidden.12</code> is smaller.</strong> The first token drops from 3,096.9 to 73.7 at the last snapshot. That is <code>ln_f</code> rescaling every row, not the last block erasing anything.</li>
+  </ul>
+  <div class="blk sage">
+    <span class="tag">In your engine</span>
+    <ul>
+      <li><strong>Test in this order:</strong> after the embeddings, compare with <code>hidden.0</code>. After block <code>h.i</code>, compare with <code>hidden.(i+1)</code>, for i from 0 to 10. After block <code>h.11</code>, apply <code>ln_f</code> first and then compare with <code>hidden.12</code>. Finally, multiply by <code>wte</code> transposed and compare with <code>logits</code>.</li>
+      <li>Compare with a <em>relative</em> tolerance. The first token's numbers reach about 3,000, so an absolute error of 0.001 there is only rounding. A different order of additions typically gives relative differences around 10⁻⁶ to 10⁻⁵ in FP32; anything around 10⁻² or larger is a real bug.</li>
+      <li>The first failing snapshot tells you where to look: <code>hidden.0</code> means embeddings or positions, <code>hidden.1</code> means something in the block code itself, and only <code>hidden.12</code> means the final norm.</li>
+    </ul>
+  </div>
+
+  <h2><span class="no">07</span>The classic bugs</h2>
+  <p>Each bug below produces numbers that look perfectly reasonable, so you can only catch it by comparing with the golden file. The "toy error" column is the largest difference from the correct output when the bug is applied to the toy block of section 05, where the outputs are around 1 in size.</p>
+  <table class="tbl">
+    <tr><th>Bug</th><th>What the code does</th><th class="num">Toy error</th><th>First golden check that fails</th></tr>
+    <tr><td>Forgetting a residual add</td><td class="mono">x = attn(ln_1(x))</td><td class="num">{{BUG_NO_RES}}</td><td><code>hidden.1</code></td></tr>
+    <tr><td>Normalising the stream itself</td><td class="mono">x = ln_1(x); x = x + attn(x)</td><td class="num">{{BUG_NORM}}</td><td><code>hidden.1</code></td></tr>
+    <tr><td>Adding before the output projection</td><td class="mono">x = c_proj(x + heads)</td><td class="num">{{BUG_PROJ}}</td><td><code>hidden.1</code></td></tr>
+    <tr><td>Feeding the MLP the old stream</td><td class="mono">x = x + attn(ln_1(x)) + mlp(ln_2(x))</td><td class="num">{{BUG_PAR}}</td><td><code>hidden.1</code></td></tr>
+    <tr><td>Off by one in the snapshot index</td><td>comparing block <code>h.i</code>'s output with <code>hidden.i</code></td><td class="num">n/a</td><td>every check, even with correct code</td></tr>
+    <tr><td>Forgetting, or doubling, <code>ln_f</code></td><td>comparing the raw <code>h.11</code> output with <code>hidden.12</code>, or applying <code>ln_f</code> to <code>hidden.12</code> again</td><td class="num">n/a</td><td><code>hidden.12</code> or <code>logits</code></td></tr>
+  </table>
+  <ul>
+    <li><strong>Normalising the stream</strong> is the most tempting one, because the formula "LayerNorm, then attention" reads as if the norm acts on x. It acts on a <em>copy</em> of x. If you normalise the stream itself, every block throws away the stream's size, and the writes of earlier blocks are partly erased.</li>
+    <li><strong>Adding before the projection</strong> happens when the add is put in the wrong place inside attention. The residual add must come after <code>c_proj</code>, because only then is the branch output in "stream space".</li>
+    <li><strong>Feeding the MLP the old stream</strong> is a real design in other models: GPT-J and GPT-NeoX compute attention and the MLP side by side from the same input (a "parallel" block). In GPT-2, the MLP must read the stream <em>after</em> attention's write.</li>
+  </ul>
+
+  <h2><span class="no">08</span>The engineer's view</h2>
+  <ul>
+    <li><strong>The add costs almost no maths.</strong> One GPT-2 block does about 14.2 million FLOPs per token in its four weight matrices (2 × 7,077,888 weights), and only 1,536 additions for its two residual adds, about 0.01% of that. But each add reads and writes a whole (T, 768) array from memory, so engines fuse it into the next step rather than running it alone.</li>
+    <li><strong>vLLM does exactly this.</strong> Its Llama layer keeps the residual as a separate tensor and calls the norm with two inputs, <code>input_layernorm(hidden_states, residual)</code>, which runs a fused kernel (<code>fused_add_rms_norm</code>) that adds and normalises in one pass. When a model is split across GPUs by layers, vLLM sends both <code>hidden_states</code> and <code>residual</code> to the next GPU.</li>
+    <li><strong>You only need the current stream.</strong> The golden file stores all 13 snapshots for testing, but an engine keeps one (T, 768) stream plus scratch space for the branch. In FP32 that is 3 KiB per token, so 3 MiB for 1,024 tokens. (The cache of keys and values that decoding needs is a separate thing, covered later.)</li>
+    <li><strong>Watch precision on the stream.</strong> The stream holds numbers near 3,000 while a single write can be around 10. In BF16, numbers between 2,048 and 4,096 are spaced 16 apart, so adding 5 to 3,008 gives 3,008 again (3,000 itself can't be stored exactly and becomes 3,008). FP32 spacing there is about 0.0002, so your FP32 engine is safe, but the residual add is a place to check whenever you move to lower precision.</li>
+  </ul>
+
+  <h2><span class="no">09</span>Checklist</h2>
+  <div class="pair">
+    <div class="blk mint">
+      <span class="tag">Do this</span>
+      <ul>
+        <li>Implement the block as exactly two lines of logic: <code>x += attn(ln_1(x))</code>, then <code>x += mlp(ln_2(x))</code>.</li>
+        <li>Keep the norm on the branch input; never assign a normalised value to the stream.</li>
+        <li>Put the residual add after <code>c_proj</code>, in both attention and the MLP.</li>
+        <li>Check <code>hidden.(i+1)</code> after block <code>h.i</code>, and apply <code>ln_f</code> before comparing with <code>hidden.12</code>.</li>
+        <li>Skip <code>h.N.attn.bias</code> when loading: it is the stored causal mask, not a weight.</li>
+      </ul>
+    </div>
+    <div class="blk peach">
+      <span class="tag">Common mistakes</span>
+      <ul>
+        <li>Treating the huge first-token values as a bug; they are GPT-2's normal massive activations.</li>
+        <li>Using an absolute tolerance on hidden states whose size ranges from 5 to 3,000.</li>
+        <li>Expecting <code>hidden.12 − hidden.11</code> to be "what the last block wrote"; it also includes <code>ln_f</code>.</li>
+        <li>Reading "pre-norm" as "normalise first": the stream is never normalised until <code>ln_f</code>.</li>
+      </ul>
+    </div>
+  </div>
+  <div class="blk sky">
+    <span class="tag">Say it in an interview</span>
+    <ul>
+      <li>"A Transformer is a residual stream of shape tokens by width. Each sub-layer reads it through a norm and writes back by adding, so the final hidden state is the embedding plus the sum of every sub-layer's output."</li>
+      <li>"Residual connections give gradients and information an identity path, which is what makes deep stacks trainable. At inference, each block is a correction, so consecutive hidden states stay close in direction."</li>
+      <li>"In serving, the residual add is almost free in FLOPs but not in memory traffic, so engines like vLLM fuse it with the next RMSNorm and carry the residual as its own tensor."</li>
+    </ul>
+  </div>
+
+  <div class="next">
+    <a href="16-feed-forward-gelu-swiglu.html">← Previous<b>16 · Feed-forward block: GELU, SwiGLU</b></a>
+    <a href="18-decoder-only-llm.html" style="text-align:right">Next<b>18 · Decoder-only LLM architecture</b></a>
+  </div>
+</div>
+<script src="../assets/site.js?v=1"></script>
+<script>{{STREAM_JS}}</script>
+<script>{{BLOCK_JS}}</script>
+<script>{{EXPLORER_JS}}</script>
+</body>
+</html>

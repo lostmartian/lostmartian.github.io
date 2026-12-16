@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Positional encodings: absolute and learned · Inference Engineering</title>
+<script src="../assets/theme.js?v=10"></script>
+<link rel="stylesheet" href="../assets/site.css?v=4">
+<link rel="stylesheet" href="../assets/note.css?v=2">
+<style>
+  .note pre.code { font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; line-height: 1.55; background: var(--stone); border: 1px solid var(--stone-line); border-radius: 12px; padding: 14px 18px; margin: 16px 0; overflow-x: auto; }
+  .note pre.code .out { color: var(--mint-ink); }
+  .note pre.code .cm { color: var(--faint); }
+  .wctl { display: flex; gap: 10px 14px; align-items: center; margin: 12px 0 0; flex-wrap: wrap; font-size: 14px; color: var(--soft); }
+  .wctl input[type=range] { flex: 1; min-width: 200px; max-width: 560px; accent-color: var(--mint-strong); }
+  .wctl .tv { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 15px; color: var(--ink); min-width: 44px; }
+  .wctl label { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
+  .wctl input[type=checkbox] { accent-color: var(--mint-strong); width: 16px; height: 16px; }
+  .wbtn { font: inherit; font-size: 14px; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 6px 14px; cursor: pointer; }
+  .wbtn.mono { font-family: "JetBrains Mono", ui-monospace, monospace; padding: 5px 10px; }
+  .wbtn:hover { border-color: var(--mint-line); }
+  .wbtn:focus-visible { outline: 2px solid var(--sky-strong); outline-offset: 2px; }
+  .hm-pos { fill: var(--peach-strong); } .hm-neg { fill: var(--sky-strong); }
+  #sh-svg .sh-g { transition: transform 0.5s ease; }
+  #sh-svg rect { transition: y 0.3s ease, height 0.3s ease; }
+  @media (prefers-reduced-motion: reduce) { #sh-svg .sh-g, #sh-svg rect { transition: none; } }
+</style>
+</head>
+<body>
+<div class="page note">
+  <div class="top">
+    <span class="crumbs"><a href="../index.html">Learning Log</a><span>/</span><a href="../inference.html">Inference Engineering</a></span>
+    <button class="theme" type="button" id="theme" aria-label="Switch between light and dark mode" title="Light / dark"></button>
+  </div>
+
+  <p class="kicker">Topic 13 · The Transformer</p>
+  <h1>Positional encodings: absolute and learned</h1>
+  <p class="lede">Attention on its own has no idea what order the words came in. Positional encodings fix that by adding a "where am I" vector to every token, and in GPT-2 that addition is the very first thing your engine computes.</p>
+  <p class="meta"><span><b>20 min</b></span><span>Go deeper: <a href="https://arxiv.org/abs/1706.03762" target="_blank" rel="noopener">Vaswani et al. 2017, Attention Is All You Need (section 3.5)</a></span><span><a href="https://kazemnejad.com/blog/transformer_architecture_positional_encoding/" target="_blank" rel="noopener">Amirhossein Kazemnejad, Transformer Architecture: The Positional Encoding</a></span><span><a href="https://github.com/openai/gpt-2/blob/master/src/model.py" target="_blank" rel="noopener">OpenAI, GPT-2 model.py (<code>wpe</code>, <code>positions_for</code>)</a></span></p>
+  <p class="meta"><span>Builds on: the embedding lookup (topic 7), self-attention (<a href="10-self-attention.html">10</a>), multi-head attention (<a href="11-multi-head-attention.html">11</a>) and causal masking (<a href="12-causal-masking.html">12</a>).</span></p>
+
+  <div class="blk sky">
+    <span class="tag">In short</span>
+    <ul>
+      <li>Attention compares tokens in pairs and adds up the results. A sum doesn't care about order, so <strong>without extra help, shuffling the words just shuffles the outputs</strong>: "dog bites man" and "man bites dog" look the same.</li>
+      <li>The fix is to <strong>add a position vector</strong> to each token's vector before the first layer, so the same word at a different position becomes a different input.</li>
+      <li>The original Transformer used fixed <strong>sinusoidal</strong> vectors: waves of many speeds, like the hands of a clock. GPT-2 uses a <strong>learned</strong> table, <code>wpe</code>, with one trained row for each of its 1,024 positions.</li>
+      <li>In GPT-2, the input to the first block (<code>h.0</code> in the weights file) is exactly <strong>wte[token] + wpe[position]</strong>, which is your golden <code>hidden.0</code>. Since there is no row 1024, <strong>GPT-2 can't read more than 1,024 tokens</strong>.</li>
+      <li>Both methods give each token an <strong>absolute</strong> position ("I am number 57"). Language cares more about <strong>relative</strong> distance ("3 words back"), which is why most modern models use RoPE instead (topic 14).</li>
+    </ul>
+  </div>
+
+  <h2><span class="no">01</span>The problem: attention doesn't know the order</h2>
+  <p>Think about what attention actually computes (topic 10). Each token's query is compared with every token's key by a dot product, the scores go through a softmax, and the output is a weighted sum of the value vectors. Every step works on <em>pairs</em> of tokens, and the final step is a <em>sum</em>. Nothing in it ever asks "which token came first?"</p>
+  <p>A sum is like adding up a shopping receipt: the total is the same whatever order the items were scanned in. So if you shuffle the input tokens, each token gets exactly the same output as before. The outputs simply move around with their tokens. To the layer, "dog bites man" and "man bites dog" are the same bag of three words, even though they mean very different things.</p>
+  <figure class="fig">
+    <p class="fig-hint">Press Shuffle to reorder the sentence and watch the outputs. Then tick "Add position vectors" and shuffle again.</p>
+    {{FIG_SHUFFLE}}
+    <div class="wctl"><button class="wbtn" type="button" id="sh-btn">Shuffle the order</button><label><input type="checkbox" id="sh-pos"> Add position vectors (sinusoidal, d = 4)</label></div>
+    <div class="readout" id="sh-out"></div>
+    <figcaption><b>A tiny attention layer, running in your browser.</b> Three tokens with 4-number vectors go through one attention head with fixed weights. Without positions, every token's output travels with it unchanged. With a position vector added to each token first, moving a token changes its output, because its input changed.</figcaption>
+  </figure>
+  <p>Here is the same check in NumPy, with the same numbers as the widget:</p>
+<pre class="code">Wq = 1.6 * np.array([[1,0,1,0], [0,1,0,1], [1,1,0,0], [0,0,1,1]])
+Wk = 1.6 * np.array([[0,1,0,1], [1,0,1,0], [0,1,1,0], [1,0,0,1]])
+Wv = np.array([[1,0,0,1], [0,1,1,0], [1,1,0,0], [0,0,1,1]])
+
+def attend(x):                            <span class="cm"># one attention head, no mask</span>
+    q, k, v = x @ Wq, x @ Wk, x @ Wv
+    s = q @ k.T / np.sqrt(4)
+    p = np.exp(s - s.max(1, keepdims=True)); p /= p.sum(1, keepdims=True)
+    return p @ v
+
+x = np.array([[1.0, 0.2, 0.0, 0.5],       <span class="cm"># dog</span>
+              [0.0, 1.0, 0.6, 0.1],       <span class="cm"># bites</span>
+              [0.2, 0.1, 1.0, 0.8]])      <span class="cm"># man</span>
+out = attend(x)
+perm = [2, 1, 0]                          <span class="cm"># "man bites dog"</span>
+out_p = attend(x[perm])
+print(out.round(3)); print(out_p.round(3))
+print(np.allclose(out_p, out[perm]))      <span class="cm"># same rows, just moved?</span>
+
+<span class="out">[[0.873 1.285 0.987 0.575]</span>
+<span class="out"> [1.075 0.69  0.813 1.198]</span>
+<span class="out"> [1.025 1.051 0.909 0.884]]</span>
+<span class="out">[[1.025 1.051 0.909 0.884]</span>
+<span class="out"> [1.075 0.69  0.813 1.198]</span>
+<span class="out"> [0.873 1.285 0.987 0.575]]</span>
+<span class="out">True</span></pre>
+  <p><strong>What about the causal mask?</strong> A decoder's mask (topic 12) does break the symmetry a little, because the first token sees one word and the last sees all of them. But within what a token can see, order is still invisible. Swap "dog" and "bites" and keep "man" last: the output for "man" is [1.025, 1.051, 0.909, 0.884] both times, because it sees the same set of three words. (Research such as <a href="https://arxiv.org/abs/2203.16634" target="_blank" rel="noopener">Haviv et al. 2022</a> found that causal models can learn a rough sense of position from the mask alone, but every model you'll serve adds position information explicitly.)</p>
+
+  <h2><span class="no">02</span>The fix: stamp each token with its position</h2>
+  <p>The idea is simple. Before the first layer, take each token's vector and <strong>add</strong> a second vector that depends only on the position: one for position 0, another for position 1, and so on. Now "dog" at position 0 and "dog" at position 2 are different inputs, so attention gives them different queries, keys and values, and order starts to matter.</p>
+  <p>An analogy: a deck of cards with page numbers written in the corner. The card's picture (the token) is unchanged, but you can always tell where it belongs. (The analogy breaks in one way: the number isn't written in a separate corner. It's mixed into the same 768 numbers as the token's meaning, and the model learns to keep the two apart.)</p>
+  <figure class="fig">
+    {{FIG_FLOW}}
+    <figcaption><b>GPT-2's input, with the shape at every arrow.</b> T is the number of tokens. The two lookups each produce a (T, 768) matrix, and adding them gives the (T, 768) matrix that enters block 1.</figcaption>
+  </figure>
+  <ul>
+    <li><strong>Why add instead of attaching the position as extra numbers?</strong> Adding keeps the width at 768, so nothing else in the model has to change size. The model has hundreds of directions to spare and learns to use some of them mostly for position.</li>
+    <li><strong>It happens once, at the bottom.</strong> In GPT-2 the position vector is added a single time, before block 1. The residual stream (topic 17) then carries it up through all 12 blocks.</li>
+    <li>There are two classic ways to choose these position vectors: <strong>compute</strong> them with a formula (sinusoidal), or <strong>learn</strong> them like any other weight (GPT-2). The next sections cover both.</li>
+  </ul>
+
+  <h2><span class="no">03</span>Learned positions: GPT-2's <code>wpe</code> table</h2>
+  <p>GPT-2's way is the simplest possible: a table called <code>wpe</code> ("word position embedding") with one row of 768 numbers for each position from 0 to 1,023. It works exactly like the token table <code>wte</code> from topic 7: position p means "take row p". The numbers start out random and are trained along with every other weight, so the model decides for itself what each position should look like.</p>
+  <div class="formula"><span>hidden0[t] = wte[ token_id[t] ] + wpe[ t ]</span><span class="say">for t = 0, 1, …, T − 1; both rows are 768 numbers</span></div>
+  <p>Let's do it by hand for the first token of your golden prompt "How are you?". The token "How" has ID 2437 and sits at position 0. The first four numbers of each row, and their sums, are:</p>
+  <table class="tbl">
+    <tr><th></th><th class="num">dim 0</th><th class="num">dim 1</th><th class="num">dim 2</th><th class="num">dim 3</th></tr>
+    <tr><td class="mono">wte[2437] ("How")</td><td class="num mono">−0.0490</td><td class="num mono">0.0608</td><td class="num mono">0.0592</td><td class="num mono">−0.0894</td></tr>
+    <tr><td class="mono">wpe[0] (position 0)</td><td class="num mono">−0.0188</td><td class="num mono">−0.1974</td><td class="num mono">0.0040</td><td class="num mono">0.0113</td></tr>
+    <tr class="hl"><td class="mono">sum</td><td class="num mono">−0.0678</td><td class="num mono">−0.1366</td><td class="num mono">0.0632</td><td class="num mono">−0.0781</td></tr>
+    <tr><td class="mono">golden p0.hidden.0[0]</td><td class="num mono">−0.0678</td><td class="num mono">−0.1366</td><td class="num mono">0.0632</td><td class="num mono">−0.0781</td></tr>
+  </table>
+  <p>The match isn't just close: over all 768 numbers, for every token of all three of your golden prompts, <code>wte[id] + wpe[pos]</code> equals <code>hidden.0</code> exactly, with a largest difference of 0.0 in float32. Try other tokens and positions below.</p>
+  <figure class="fig">
+    <p class="fig-hint">Pick a token, then drag the position slider (all the way to the right is position 1024). These are GPT-2's real numbers.</p>
+    {{FIG_PICK}}
+    <div class="wctl" id="pk-toks"></div>
+    <div class="wctl"><span>position</span><input type="range" id="pk-pos" min="0" max="1024" step="1" value="0" aria-label="Position"><span class="tv" id="pk-posv">0</span></div>
+    <div class="readout" id="pk-out"></div>
+    <figcaption><b>Token + position = input vector.</b> The token row stays fixed while you drag; only the position row changes, and the sum changes with it. The ten tokens are the ones in your golden prompts (␣ marks a leading space). When the token and position match one of your prompts, the readout points to the golden row it equals.</figcaption>
+  </figure>
+  <h3>What did GPT-2 learn?</h3>
+  <p>Nobody told GPT-2 what position vectors should look like, yet when you plot its table, a clear structure appears. Many columns of <code>wpe</code> are smooth waves across the 1,024 positions, and rows for nearby positions are very similar to each other: the cosine similarity (topic 7) between rows 100 and 101 is 0.999, between 100 and 110 it is 0.984, and between 100 and 200 it falls to 0.35.</p>
+  <figure class="fig">
+    {{FIG_GPT2}}
+    <figcaption><b>Learned, but wave-like.</b> Left: columns 314, 724 and 496 of <code>wpe</code>, three of the smoothest, plotted against position. Right: cosine similarity between rows, sampled every 32 positions (peach = similar, sky = opposite). The model rediscovered something close to the sinusoidal design of the next section.</figcaption>
+  </figure>
+  <p>Two rows stand out, which is worth knowing if you ever look at them. Row 0 is the largest in the table (its length, over all 768 numbers, is 9.88, while most rows are between 3 and 5). Row 1023 is almost zero (length 0.12), so a token in the very last position gets almost no position signal at all.</p>
+
+  <h2><span class="no">04</span>Sinusoidal positions: the original Transformer's formula</h2>
+  <p>The 2017 Transformer paper didn't learn its position vectors. It computed them with sines and cosines, so there was nothing to train and nothing to store:</p>
+  <div class="formula"><span>PE(pos, 2i) = sin( pos / 10000^(2i/d) )</span><span class="say">even dimensions</span></div>
+  <div class="formula"><span>PE(pos, 2i+1) = cos( pos / 10000^(2i/d) )</span><span class="say">odd dimensions</span></div>
+  <ul>
+    <li><strong>pos</strong> is the position (0, 1, 2, …), <strong>d</strong> is the model width (512 in the paper), and <strong>i</strong> numbers the pairs of dimensions: pair i fills dimensions 2i (with a sine) and 2i + 1 (with a cosine).</li>
+    <li>The number <strong>10000^(2i/d)</strong> slows each pair down. Pair 0 turns at 1 radian per position, and each later pair turns a little slower, until the last pair takes about 10,000 × 2π positions to complete one cycle. The paper describes the wavelengths as a geometric progression from 2π to 10000 · 2π.</li>
+  </ul>
+  <p>A tiny example makes it concrete. With d = 4 there are two pairs: pair 0 turns by pos / 1 and pair 1 by pos / 10000^(2/4) = pos / 100. These are the position vectors the shuffle widget in section 01 adds:</p>
+  {{PE_TABLE}}
+  <p>The best way to picture this is <strong>a clock with many hands</strong>. Each pair of dimensions is one hand, and the sine and cosine are just where its tip points. The fast hand changes a lot from one position to the next, so it tells nearby positions apart; the slow hands barely move, so together they say roughly where in a long text you are. No two positions (within a very long range) have all hands in the same place. With d = 8 the speeds happen to be exactly 1, 1/10, 1/100 and 1/1000 radian per position:</p>
+  <figure class="fig">
+    <p class="fig-hint">Drag the slider, or press Play to count up from 0. Watch the fast hand spin while the slow ones creep.</p>
+    {{FIG_DIALS}}
+    <div class="wctl"><button class="wbtn" type="button" id="dl-play">Play</button><span>position</span><input type="range" id="dl-pos" min="0" max="200" step="1" value="1" aria-label="Position"><span class="tv" id="dl-posv">1</span></div>
+    <div class="readout" id="dl-out"></div>
+    <figcaption><b>The sinusoidal position vector with d = 8, as four clock hands.</b> The readout is the actual 8-number vector for that position. At position 1 it starts 0.841, 0.540, 0.100, 0.995, which matches the formula and NumPy. (Where the analogy breaks: the model doesn't read the hands off; the 8 numbers are simply added to the token's vector, as in section 02.)</figcaption>
+  </figure>
+  <p>Seen for many positions at once, the same vectors form a recognisable pattern: fast stripes on the left, slow ones on the right.</p>
+  <figure class="fig">
+    {{FIG_SIN}}
+    <figcaption><b>Each column is one wave.</b> Row p of the heatmap is the position vector added to the token at position p. Compare the right-hand panel with the learned GPT-2 columns in section 03: the same family of shapes, one designed and one learned.</figcaption>
+  </figure>
+  <p>The paper gives two reasons for this choice. It tried learned position vectors too and found "nearly identical results", and it hoped the formula might let the model handle sequences longer than those seen in training, since the formula works for any position. It also had one nice property: the vector for position pos + k can be obtained from the one for pos by rotating each pair of numbers by a fixed angle. Topic 14 turns exactly that idea into RoPE.</p>
+  <p>One detail if you ever implement the original: the paper multiplies the token embeddings by √d before adding the position vectors. GPT-2 does not; it just adds the two rows.</p>
+
+  <h2><span class="no">05</span>Learned or sinusoidal?</h2>
+  <table class="tbl">
+    <tr><th></th><th>Sinusoidal (original Transformer)</th><th>Learned table (GPT-2, BERT)</th></tr>
+    <tr><td>Where the vectors come from</td><td>A formula, computed on the fly</td><td>A trained weight matrix, one row per position</td></tr>
+    <tr><td>Extra parameters</td><td>None</td><td>max positions × d: 1,024 × 768 = 786,432 for GPT-2 (0.6% of its 124 M)</td></tr>
+    <tr><td>Maximum length</td><td>No hard limit, but quality past the training length isn't guaranteed</td><td>Hard limit: the number of rows (1,024 for GPT-2, 512 for BERT)</td></tr>
+    <tr><td>Quality</td><td colspan="2">About the same in the original paper's comparison</td></tr>
+    <tr><td>In the engine</td><td>Compute sin/cos per position, or precompute a table</td><td>One table lookup, like the token embedding</td></tr>
+  </table>
+
+  <h2><span class="no">06</span>Past the maximum length</h2>
+  <p>GPT-2's <code>wpe</code> has exactly 1,024 rows, numbered 0 to 1,023. A 1,025th token would need row 1,024, which doesn't exist. Nothing sensible can be done for it: if you ask Hugging Face's GPT-2 to process 1,025 tokens, the lookup fails with <code>IndexError: index out of range in self</code>. (You can see this in the widget above by dragging the slider to 1024.)</p>
+  <p>This is why every model has a hard <strong>context length</strong> in its config (<code>n_positions: 1024</code> for GPT-2), and why an engine must check it before running a request. The limit applies to the prompt <em>plus</em> everything generated, because every generated token also needs a position: a 1,000-token prompt leaves room for only 24 new tokens.</p>
+  <p>Sinusoidal encodings don't crash at a new length, since the formula works for any position, but the model has never seen those vectors during training, and in practice it handles them poorly. Getting models to work beyond their training length is a research topic of its own, with methods such as NTK scaling and YaRN, covered in topic 14.</p>
+
+  <h2><span class="no">07</span>Absolute vs relative positions</h2>
+  <p>Both methods in this note are <strong>absolute</strong>: each token is told "you are at position 57". But language mostly cares about <strong>relative</strong> position. In "the black cat", what matters is that "black" comes right before "cat", not that it happens to be word 57 of the document. With absolute positions, the pair "black cat" at positions 2–3 and the same pair at positions 500–501 enter the model as different vectors, so the model has to learn the same pattern again for every place it might appear.</p>
+  <p>Relative schemes give attention the distance between two tokens directly. T5 adds a learned bias that depends on the distance between query and key, and ALiBi adds a penalty that grows with distance. The one that won is <strong>RoPE</strong> (rotary position embeddings), used by Llama and most current models: instead of adding a vector at the bottom, it rotates the queries and keys inside every attention layer, so their dot product depends only on how far apart the two tokens are. That is <a href="14-rope.html">topic 14</a>.</p>
+
+  <div class="blk sage">
+    <span class="tag">In your engine</span>
+    <ul>
+      <li><strong>The tensors:</strong> <code>wte.weight</code> is F32 (50257, 768) and <code>wpe.weight</code> is F32 (1024, 768). Both are row lookups; no matrix multiplication is involved.</li>
+      <li><strong>The check:</strong> gather the rows of <code>wte</code> for the token IDs, gather rows 0 to T − 1 of <code>wpe</code>, add them, and compare with <code>hidden.0</code> of each golden prompt. It should match exactly, not just approximately, since it's one float32 addition per number.</li>
+      <li><strong>The classic bug comes later, with a KV cache:</strong> when you process only the new token in a generation step, its position is the number of tokens already processed, not 0. OpenAI's code does exactly this with <code>positions_for(tokens, past_length)</code>. Using position 0 for every new token produces fluent-looking nonsense, not an error. While you recompute the whole sequence each step, positions are simply 0 to T − 1.</li>
+      <li><strong>Enforce the limit before the lookup:</strong> reject or truncate any request where prompt length + maximum new tokens exceeds 1,024, and report which you did, rather than failing halfway through generation.</li>
+    </ul>
+  </div>
+
+  <h2><span class="no">08</span>The engineer's view</h2>
+  <ul>
+    <li><strong>The cost is tiny.</strong> Learned positions are one lookup and T × 768 additions per sequence. The <code>wpe</code> table is 1,024 × 768 × 4 bytes = 3 MiB in float32. It has no effect on speed; its effect is on correctness and on the maximum length.</li>
+    <li><strong>In a batch, every sequence has its own positions.</strong> When an engine batches requests of different lengths together, or adds one new token per request in a decode step, it must pass a position for each token, not a single shared 0, 1, 2, … range. Engines carry a <code>positions</code> array alongside the token IDs for exactly this reason.</li>
+    <li><strong>The context length is a serving parameter.</strong> It caps the prompt plus output, it decides how much KV cache one request can use (Part 4), and it is the first thing to check in a model's config.</li>
+  </ul>
+  <div class="pair">
+    <div class="blk mint">
+      <span class="tag">Do this</span>
+      <ul>
+        <li>Read <code>n_positions</code> (or <code>max_position_embeddings</code>) from the config and treat it as a hard limit on prompt + output.</li>
+        <li>Verify the input layer first: <code>wte[ids] + wpe[0..T−1]</code> must equal the golden <code>hidden.0</code> exactly.</li>
+        <li>Track the position of every token explicitly, especially once you add caching and batching.</li>
+        <li>Check which kind of position encoding a model uses (learned table, sinusoidal or RoPE) before writing its input layer.</li>
+      </ul>
+    </div>
+    <div class="blk peach">
+      <span class="tag">Common mistakes</span>
+      <ul>
+        <li>Forgetting the position vectors entirely: the model still runs, but it reads every prompt as an unordered bag of words.</li>
+        <li>Restarting positions at 0 for each new token during cached generation.</li>
+        <li>Letting a request grow past 1,024 tokens and crashing on the lookup mid-generation.</li>
+        <li>Assuming sinusoidal encodings make a model work at any length: the formula does, the model usually doesn't.</li>
+      </ul>
+    </div>
+  </div>
+  <div class="blk sky">
+    <span class="tag">Say it in an interview</span>
+    <ul>
+      <li>"Self-attention is permutation-equivariant: shuffle the inputs and the outputs shuffle the same way. So you have to inject position, and the classic way is to add a position vector to each token embedding."</li>
+      <li>"GPT-2 uses a learned absolute table, wpe, with 1,024 rows, so its input is wte[id] + wpe[pos] and its context is hard-capped at 1,024. The original Transformer used fixed sinusoids, which need no parameters."</li>
+      <li>"Absolute positions make the model relearn patterns at every offset and don't extrapolate. That's why modern models use relative schemes, mostly RoPE."</li>
+    </ul>
+  </div>
+
+  <div class="next">
+    <a href="12-causal-masking.html">← Previous<b>12 · Causal masking</b></a>
+    <a href="14-rope.html" style="text-align:right">Next<b>14 · RoPE (rotary position embeddings)</b></a>
+  </div>
+</div>
+<script src="../assets/site.js?v=1"></script>
+<script>{{SHUF_JS}}</script>
+<script>{{PICK_JS}}</script>
+<script>{{DIAL_JS}}</script>
+</body>
+</html>

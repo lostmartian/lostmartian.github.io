@@ -1,0 +1,432 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>RoPE (rotary position embeddings) · Inference Engineering</title>
+<script src="../assets/theme.js?v=10"></script>
+<link rel="stylesheet" href="../assets/site.css?v=4">
+<link rel="stylesheet" href="../assets/note.css?v=2">
+<style>
+  .note pre.code { font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; line-height: 1.55; background: var(--stone); border: 1px solid var(--stone-line); border-radius: 12px; padding: 14px 18px; margin: 16px 0; overflow-x: auto; }
+  .note pre.code .out { color: var(--mint-ink); }
+  .mk-faint { fill: var(--faint); } .mk-sky { fill: var(--sky-strong); } .mk-peach { fill: var(--peach-strong); } .mk-mint { fill: var(--mint-strong); }
+  .ln-sky { stroke: var(--sky-strong); stroke-width: 3; } .ln-peach { stroke: var(--peach-strong); stroke-width: 3; }
+  .ln-mint { stroke: var(--mint-strong); stroke-width: 3; } .ln-butter { stroke: var(--butter-strong); stroke-width: 2.5; }
+  .ln-faint { stroke: var(--faint); stroke-width: 1.2; } .ln-faint2 { stroke: var(--faint); stroke-width: 2.5; }
+  .dot-sky { fill: var(--sky-strong); }
+  .hm-p { fill: var(--mint-strong); } .hm-n { fill: var(--peach-strong); }
+  .hm-sel { fill: none; stroke: var(--ink); stroke-width: 2; pointer-events: none; }
+  .wctl { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; margin: 14px 0 0; font-size: 14px; color: var(--soft); }
+  .wctl label { display: flex; align-items: center; gap: 10px; }
+  .wctl input[type=range] { width: 220px; accent-color: var(--mint-strong); }
+  .wctl input.wide { width: 420px; max-width: 60vw; }
+  .wctl .tv { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 15px; color: var(--ink); min-width: 36px; }
+  .wctl button { font: inherit; font-size: 14px; color: var(--ink); background: var(--stone); border: 1px solid var(--stone-line); border-radius: 8px; padding: 6px 12px; cursor: pointer; }
+  .wctl button:hover { border-color: var(--mint-strong); }
+  @media (prefers-reduced-motion: reduce) { .ck-hand { transition: none; } }
+</style>
+</head>
+<body>
+<div class="page note">
+  <div class="top">
+    <span class="crumbs"><a href="../index.html">Learning Log</a><span>/</span><a href="../inference.html">Inference Engineering</a></span>
+    <button class="theme" type="button" id="theme" aria-label="Switch between light and dark mode" title="Light / dark"></button>
+  </div>
+
+  <p class="kicker">Topic 14 · The Transformer</p>
+  <h1>RoPE (rotary position embeddings)</h1>
+  <p class="lede">Instead of adding a position vector to each token, RoPE turns the query and the key by an angle that grows with the token's position. When two turned vectors are compared, only the difference between their positions is left, which is exactly what attention needs.</p>
+  <p class="meta"><span><b>22 min</b></span><span>Go deeper: <a href="https://arxiv.org/abs/2104.09864" target="_blank" rel="noopener">Su et al. 2021, RoFormer (the RoPE paper)</a></span><span><a href="https://arxiv.org/abs/2306.15595" target="_blank" rel="noopener">Chen et al. 2023, Position Interpolation</a></span><span><a href="https://arxiv.org/abs/2309.00071" target="_blank" rel="noopener">Peng et al. 2023, YaRN</a></span><span><a href="https://github.com/huggingface/transformers/blob/v4.57.6/src/transformers/modeling_rope_utils.py" target="_blank" rel="noopener">Hugging Face, modeling_rope_utils.py</a></span></p>
+  <p class="meta"><span>Builds on: dot products and matmul (topic 1), self-attention's query, key and value (10), heads and head size (11), absolute and learned positions (13).</span></p>
+
+  <div class="blk sky">
+    <span class="tag">In short</span>
+    <ul>
+      <li>RoPE splits each query and key vector into <strong>pairs of numbers</strong> and treats every pair as an arrow on a flat plane. It turns each arrow by an angle equal to <strong>position × a speed</strong> that is fixed for that pair.</li>
+      <li>Turning two arrows by the same amount doesn't change the angle between them, so the attention score between a query at position m and a key at position n depends <strong>only on m − n</strong>, the distance between them, and not on where the two tokens sit in the text.</li>
+      <li>Each pair has its own speed, from 1 radian per position for the first pair down to a tiny fraction for the last. Fast pairs tell neighbouring tokens apart; slow pairs track long distances. The speeds come from one number in the config, <code>rope_theta</code> (10,000 in Llama 2, 500,000 in Llama 3).</li>
+      <li>RoPE is applied to <strong>queries and keys only, never values</strong>, in every attention layer, right after the projections. It has no learned weights and costs almost nothing to compute.</li>
+      <li>Two pairing layouts exist (interleaved and split halves). Mixing them up gives wrong answers without any error, which makes it a classic bug when you convert weights.</li>
+    </ul>
+  </div>
+
+  <h2><span class="no">01</span>The problem: attention cares about distance</h2>
+  <p>Self-attention (topic 10) has no idea where a token sits. It compares every query with every key using a dot product, and a dot product only looks at the numbers inside the two vectors. If you shuffled the words of a sentence, each token would get exactly the same attention scores as before, just in a different order (ignoring the causal mask of topic 12). Topic 13 showed GPT-2's fix: before the first layer, it <em>adds</em> a learned position vector to each token's embedding, one vector per position from 0 to 1,023.</p>
+  <p>That works, but it has two weaknesses. The first is that language mostly cares about <strong>relative</strong> position: "the word right before me" or "the noun three words back". With added absolute positions, the model sees "cat" at position 3 and "sat" at position 4 as a different situation from the same two words at positions 103 and 104, so it has to learn the idea "one step back" separately for every place in the text. The second is that a learned table simply stops at its last row. GPT-2 has 1,024 position vectors, so there is no vector at all for position 1,024.</p>
+  <p>What we would like is an attention score between the query of one token and the key of another that depends on <strong>what the two tokens are</strong> and on <strong>how far apart they are</strong>, and on nothing else. RoPE gets exactly this property with a bit of school geometry, so the next section builds that geometry from the ground up.</p>
+
+  <h2><span class="no">02</span>Angles, sine, cosine and rotation, from scratch</h2>
+  <p>Think of two numbers, say (3, 1), as an <strong>arrow</strong> on a sheet of paper: start at the centre, go 3 steps right and 1 step up. Every pair of numbers is an arrow like this, and every arrow has a <strong>length</strong> and a <strong>direction</strong>.</p>
+  <p>We describe a direction with an <strong>angle</strong>, measured from the arrow pointing straight right, turning anticlockwise. A full turn is 360°. Maths and code use a different unit, the <strong>radian</strong>: a full turn is 2π ≈ 6.283 radians, so 1 radian is about 57.3°. When this page says a pair "turns 1 radian per position", it means it turns about 57° each time the position goes up by one.</p>
+  <p><strong>Cosine and sine</strong> are just the coordinates of a point on a circle of radius 1. Walk around that circle by an angle θ (theta), and the point you land on is (cos θ, sin θ): cos θ is how far right you are and sin θ is how far up. At θ = 0 you are at (1, 0); at 90° you are at (0, 1); at 180° you are at (−1, 0). Both values always stay between −1 and +1.</p>
+  <p><strong>Rotating</strong> an arrow (x, y) by an angle θ means turning it around the centre without stretching it. The formula is short, and it is the only formula RoPE needs:</p>
+  <div class="formula"><span>x′ = x·cos θ − y·sin θ &nbsp;&nbsp; y′ = x·sin θ + y·cos θ</span><span class="say">the rotated arrow (x′, y′) has the same length, turned anticlockwise by θ</span></div>
+  <p>For example, rotating (1, 0) by 90° gives (1·0 − 0·1, 1·1 + 0·0) = (0, 1): the arrow that pointed right now points up. Rotating (3, 1) by 30° (cos 30° ≈ 0.866, sin 30° = 0.5) gives (3·0.866 − 1·0.5, 3·0.5 + 1·0.866) = (2.10, 2.37). Both arrows have length √10 ≈ 3.162.</p>
+  <figure class="fig">
+    <svg viewBox="0 0 1100 400" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Three panels. One: an angle of 50 degrees picks a point on a circle of radius 1, whose x is cos and y is sin. Two: rotating the arrow (3, 1) by 30 degrees gives (2.10, 2.37), with the same length. Three: rotating two arrows by the same 90 degrees keeps the angle between them, so their dot product stays 0.65."><defs><marker id="rf-faint" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="mk-faint"/></marker><marker id="rf-sky" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="mk-sky"/></marker><marker id="rf-peach" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="mk-peach"/></marker><marker id="rf-mint" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="mk-mint"/></marker></defs><text x="180.0" y="32.0" class="svg-text" font-size="15" text-anchor="middle" font-weight="600" >1 · An angle picks a point on the circle</text><line x1="35" y1="230" x2="327" y2="230" class="a-grid" stroke-width="1.5"/><line x1="180" y1="373" x2="180" y2="83" class="a-grid" stroke-width="1.5"/><circle cx="180" cy="230" r="125" class="ln-faint" fill="none" stroke-dasharray="4 4"/><line x1="260.3" y1="134.2" x2="260.3" y2="230" class="ln-butter" stroke-dasharray="5 4"/><line x1="180" y1="134.2" x2="260.3" y2="134.2" class="ln-butter" stroke-dasharray="5 4"/><path d="M214.0 230.0 A34 34 0 0 0 201.9 204.0" class="ln-faint" fill="none"/><text x="222.0" y="221.0" class="svg-soft" font-size="12.5" text-anchor="start" font-weight="400" >50°</text><path d="M180 230 L256.5 138.8" class="ln-sky" marker-end="url(#rf-sky)" /><circle cx="260.3" cy="134.2" r="4.5" class="dot-sky"/><text x="270.3" y="126.2" class="svg-mono" font-size="12.5" text-anchor="start" font-weight="400" >(cos θ, sin θ) = (0.64, 0.77)</text><text x="220.2" y="250.0" class="t-butter svg-text" font-size="12.5" text-anchor="middle" font-weight="400" >cos θ = 0.64</text><text x="172.0" y="186.1" class="t-butter svg-text" font-size="12.5" text-anchor="end" font-weight="400" >sin θ = 0.77</text><text x="309.0" y="248.0" class="svg-faint" font-size="12" text-anchor="middle" font-weight="400" >1</text><text x="180.0" y="395.0" class="svg-faint" font-size="12" text-anchor="middle" font-weight="400" >radius 1, angle measured from the right, anticlockwise</text><line x1="367" y1="20" x2="367" y2="386" class="a-grid" stroke-width="1.5"/><text x="550.0" y="32.0" class="svg-text" font-size="15" text-anchor="middle" font-weight="600" >2 · Rotating keeps the length</text><line x1="420" y1="320" x2="690" y2="320" class="a-grid" stroke-width="1.5"/><line x1="440" y1="340" x2="440" y2="70" class="a-grid" stroke-width="1.5"/><path d="M440 320 L626.0 258.0" class="ln-faint2" marker-end="url(#rf-faint)" /><path d="M440 320 L570.1 173.3" class="ln-mint" marker-end="url(#rf-mint)" /><path d="M553.8 282.1 A120 120 0 0 0 519.6 230.2" class="ln-faint" fill="none" stroke-dasharray="3 3"/><text x="568.0" y="236.0" class="svg-soft" font-size="12.5" text-anchor="start" font-weight="400" >+30°</text><text x="632.0" y="274.0" class="svg-mono" font-size="13" text-anchor="start" font-weight="400" >(3, 1)</text><text x="578.1" y="167.3" class="t-mint svg-mono" font-size="13" text-anchor="start" font-weight="400" >(2.10, 2.37)</text><text x="550.0" y="360.0" class="svg-mono" font-size="13" text-anchor="middle" font-weight="400" >x′ = x·cos θ − y·sin θ</text><text x="550.0" y="380.0" class="svg-mono" font-size="13" text-anchor="middle" font-weight="400" >y′ = x·sin θ + y·cos θ</text><text x="620.0" y="120.0" class="svg-soft" font-size="12.5" text-anchor="middle" font-weight="400" >length before: 3.162</text><text x="620.0" y="138.0" class="svg-soft" font-size="12.5" text-anchor="middle" font-weight="400" >length after: 3.162</text><line x1="733" y1="20" x2="733" y2="386" class="a-grid" stroke-width="1.5"/><text x="905.0" y="32.0" class="svg-text" font-size="15" text-anchor="middle" font-weight="600" >3 · Turn both: the angle between stays</text><line x1="745" y1="220" x2="1075" y2="220" class="a-grid" stroke-width="1.5"/><line x1="905" y1="340" x2="905" y2="60" class="a-grid" stroke-width="1.5"/><path d="M905 220 L1025.0 160.0" class="ln-sky" marker-end="url(#rf-sky)" stroke-dasharray="6 4" opacity="0.55"/><text x="1033.0" y="154.0" class="t-sky svg-text" font-size="13" text-anchor="start" font-weight="600" >q</text><path d="M905 220 L1001.0 256.0" class="ln-peach" marker-end="url(#rf-peach)" stroke-dasharray="6 4" opacity="0.55"/><text x="1009.0" y="272.0" class="t-peach svg-text" font-size="13" text-anchor="start" font-weight="600" >k</text><path d="M905 220 L845.0 100.0" class="ln-sky" marker-end="url(#rf-sky)" /><text x="837.0" y="94.0" class="t-sky svg-text" font-size="13" text-anchor="end" font-weight="600" >q turned</text><path d="M905 220 L941.0 124.0" class="ln-peach" marker-end="url(#rf-peach)" /><text x="949.0" y="118.0" class="t-peach svg-text" font-size="13" text-anchor="start" font-weight="600" >k turned</text><text x="905.0" y="368.0" class="svg-mono" font-size="13" text-anchor="middle" font-weight="400" >q · k = 0.65 before, and 0.65 after</text><text x="905.0" y="388.0" class="svg-faint" font-size="12" text-anchor="middle" font-weight="400" >dashed: original, solid: both turned by 90°</text></svg>
+    <figcaption><b>The three facts RoPE is built on.</b> An angle gives a point (cos θ, sin θ) on the circle. Rotating an arrow changes its direction but not its length. And if you rotate two arrows by the same angle, the angle between them doesn't change, so neither does their dot product.</figcaption>
+  </figure>
+  <p>That last panel is the key. Recall from topic 1 that the dot product of two arrows a and b is a<sub>x</sub>·b<sub>x</sub> + a<sub>y</sub>·b<sub>y</sub>, and that it also equals <strong>length of a × length of b × cos(angle between them)</strong>. Rotating does not change the lengths. Rotating both arrows by the same amount does not change the angle between them. So their dot product stays exactly the same. In the picture, q = (1, 0.5) and k = (0.8, −0.3) give 1·0.8 + 0.5·(−0.3) = 0.65, and after turning both by 90° they become (−0.5, 1) and (0.3, 0.8), which give −0.5·0.3 + 1·0.8 = 0.65 again.</p>
+
+  <h2><span class="no">03</span>The trick: turn each vector by its own position</h2>
+  <p>Now imagine, for a moment, that a query and a key have only 2 numbers each, so each is a single arrow. RoPE does this: the query of the token at position m is turned by <strong>m × θ</strong>, and the key of the token at position n is turned by <strong>n × θ</strong>, where θ is a fixed speed, say 0.5 radians per position. A token at position 0 is not turned at all, a token at position 1 is turned by 0.5 radians, a token at position 2 by 1.0 radian, and so on.</p>
+  <p>After turning, the angle between the two arrows has changed by (m − n) × θ, and that change depends only on the distance m − n. Everything else in the dot product (the two lengths and the original angle between them) comes from the token contents. So the score now mixes <strong>content</strong> with <strong>distance</strong> and with nothing else. Here are real numbers for q = (1, 0.5), k = (0.8, −0.3) and θ = 0.5:</p>
+  <table class="tbl"><tr><th>Query position m</th><th>Key position n</th><th class="num">Distance m − n</th><th class="num">Query turned by</th><th class="num">Key turned by</th><th class="num">Score q · k</th></tr><tr class="hl"><td>5</td><td>3</td><td class="num">2</td><td class="num">2.5 rad</td><td class="num">1.5 rad</td><td class="num mono">−0.2378</td></tr><tr class="hl"><td>10</td><td>8</td><td class="num">2</td><td class="num">5 rad</td><td class="num">4 rad</td><td class="num mono">−0.2378</td></tr><tr class="hl"><td>105</td><td>103</td><td class="num">2</td><td class="num">52.5 rad</td><td class="num">51.5 rad</td><td class="num mono">−0.2378</td></tr><tr><td>3</td><td>5</td><td class="num">−2</td><td class="num">1.5 rad</td><td class="num">2.5 rad</td><td class="num mono">0.9402</td></tr><tr><td>7</td><td>3</td><td class="num">4</td><td class="num">3.5 rad</td><td class="num">1.5 rad</td><td class="num mono">−0.9070</td></tr></table>
+  <p>The first three rows are a query and a key 2 positions apart: near the start of the text, a little later, and more than 100 positions in. The score is −0.2378 every time. The fourth row swaps the order (the key comes 2 positions <em>after</em> the query) and gives a different score, so RoPE knows the direction as well as the size of the gap. In a decoder, the causal mask (topic 12) means a query only ever looks at keys at the same or earlier positions, so m − n is always 0 or more.</p>
+  <figure class="fig">
+    <p class="fig-hint">Drag the two sliders to move the query and the key. Then press “Both +1” a few times: both tokens move along the text together, both arrows turn, but the gold angle between them and the score stay the same.</p>
+    <svg id="rs-svg" viewBox="0 0 1100 380" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="The query and key arrows after rotation, with the angle between them.">
+<defs>
+<marker id="rs-sky" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="mk-sky"/></marker>
+<marker id="rs-peach" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="mk-peach"/></marker>
+</defs>
+<line x1="70" y1="190" x2="430" y2="190" class="a-grid" stroke-width="1.5"/>
+<line x1="250" y1="20" x2="250" y2="360" class="a-grid" stroke-width="1.5"/>
+<circle cx="250" cy="190" r="140" fill="none" class="ln-faint" stroke-dasharray="4 4"/>
+<path id="rs-arc" d="" class="ln-butter" fill="none" stroke-width="3"/>
+<line id="rs-k" x1="250" y1="190" x2="250" y2="190" class="ln-peach" marker-end="url(#rs-peach)"/>
+<line id="rs-q" x1="250" y1="190" x2="250" y2="190" class="ln-sky" marker-end="url(#rs-sky)"/>
+<text id="rs-ql" class="t-sky svg-text" font-size="14" font-weight="600" text-anchor="middle">query</text>
+<text id="rs-kl" class="t-peach svg-text" font-size="14" font-weight="600" text-anchor="middle">key</text>
+<text x="560" y="40" class="svg-text" font-size="15" font-weight="600">Every score you have looked at so far</text>
+<text x="560" y="60" class="svg-faint" font-size="12">rows with the same distance m − n are highlighted</text>
+<g id="rs-hist"></g>
+</svg>
+    <div class="wctl">
+      <label>query position m <input type="range" id="rs-m" min="0" max="40" step="1" value="5" aria-label="Query position"></label><span class="tv" id="rs-mv">5</span>
+      <label>key position n <input type="range" id="rs-n" min="0" max="40" step="1" value="3" aria-label="Key position"></label><span class="tv" id="rs-nv">3</span>
+      <button type="button" id="rs-dn">Both −1</button><button type="button" id="rs-up">Both +1</button><button type="button" id="rs-up5">Both +5</button>
+    </div>
+    <div class="readout" id="rs-readout"></div>
+    <figcaption><b>A 2-number query and key, turned by their positions.</b> The blue arrow is the query (1, 0.5) turned by m × 0.5 radians; the orange arrow is the key (0.8, −0.3) turned by n × 0.5. Moving both positions by the same amount spins the whole picture, but the angle between the arrows, and therefore the score, is fixed by m − n.</figcaption>
+  </figure>
+  <div class="blk butter">
+    <span class="tag">Always remember</span>
+    <p>RoPE does not add anything to the vectors. It only <strong>turns</strong> them. Turning keeps the content (the length of each arrow) intact and moves the position information into the angle, where a dot product can only see the <strong>difference</strong> between two positions.</p>
+  </div>
+
+  <h2><span class="no">04</span>Many pairs, many speeds: the clock</h2>
+  <p>A single speed has a problem. With θ = 1 radian per position, the arrow comes back to almost the same direction every 2π ≈ 6.28 positions, so a distance of 0 and a distance of 44 (seven turns of 6.28 is 43.98) look nearly identical. With a very slow speed instead, distances far apart look different, but neighbours (distance 1 versus 2) barely differ at all. One arrow can't be good at both.</p>
+  <p>Real heads have many numbers, not two. A GPT-2-sized head has 64 numbers (a Llama head has 128). RoPE splits them into <strong>pairs</strong>, 32 pairs for a 64-number head, and gives every pair its own speed. Pair i turns by position × θ<sub>i</sub>, with:</p>
+  <div class="formula"><span>θ<sub>i</sub> = base<sup>−2i / hd</sup> &nbsp;&nbsp; for i = 0, 1, …, hd/2 − 1</span><span class="say">hd is the head size; base is <code>rope_theta</code> in the config, 10,000 in the RoPE paper</span></div>
+  <p>Llama 2's <code>config.json</code> doesn't list <code>rope_theta</code>, so the default of 10,000 applies; Llama 3's lists 500,000. Pair 0 always has speed base<sup>0</sup> = 1 radian per position, and each following pair is a fixed factor slower than the one before. For a 64-number head with base 10,000, pair 8 has speed 10,000<sup>−16/64</sup> = 0.1, pair 16 has 0.01, pair 24 has 0.001, and the last pair (31) has about 0.000133.</p>
+  <p>A clock is a good picture of this. The second hand moves fast and tells you the exact second but repeats every minute; the hour hand moves slowly and tells you roughly where you are in the day. Read together, the hands tell you the time exactly. RoPE's pairs are the hands: fast pairs separate neighbouring tokens, slow pairs separate tokens that are thousands of positions apart, and together they give every distance its own pattern.</p>
+  <figure class="fig">
+    <p class="fig-hint">Press Play to walk forward one position at a time, or drag the slider to jump. Watch pair 0 race around while pair 31 has barely moved even at position 4,096.</p>
+    <svg id="ck-svg" viewBox="0 0 1100 330" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Five dials, one per pair of a 64-number head, each with a hand turned by position times that pair's speed."><text x="110.0" y="30.0" class="svg-text" font-size="15" text-anchor="middle" font-weight="600" >pair 0</text><text x="110.0" y="50.0" class="svg-soft" font-size="12" text-anchor="middle" font-weight="400" >speed 1 rad / position</text><circle cx="110" cy="150" r="72" class="c-cell"/><line x1="174" y1="150" x2="182" y2="150" class="ln-faint"/><line id="ck-h0" x1="110" y1="150" x2="172" y2="150" class="ln-sky ck-hand"/><circle cx="110" cy="150" r="4" class="dot-sky"/><text x="110.0" y="250.0" class="svg-faint" font-size="12" text-anchor="middle" font-weight="400" >full turn every 6.3 positions</text><text x="110.0" y="276.0" class="svg-mono" font-size="13" text-anchor="middle" font-weight="400" id="ck-t0"></text><text x="110.0" y="298.0" class="svg-mono" font-size="12.5" text-anchor="middle" font-weight="400" id="ck-c0"></text><text x="330.0" y="30.0" class="svg-text" font-size="15" text-anchor="middle" font-weight="600" >pair 8</text><text x="330.0" y="50.0" class="svg-soft" font-size="12" text-anchor="middle" font-weight="400" >speed 0.1 rad / position</text><circle cx="330" cy="150" r="72" class="c-cell"/><line x1="394" y1="150" x2="402" y2="150" class="ln-faint"/><line id="ck-h1" x1="330" y1="150" x2="392" y2="150" class="ln-sky ck-hand"/><circle cx="330" cy="150" r="4" class="dot-sky"/><text x="330.0" y="250.0" class="svg-faint" font-size="12" text-anchor="middle" font-weight="400" >full turn every 62.8 positions</text><text x="330.0" y="276.0" class="svg-mono" font-size="13" text-anchor="middle" font-weight="400" id="ck-t1"></text><text x="330.0" y="298.0" class="svg-mono" font-size="12.5" text-anchor="middle" font-weight="400" id="ck-c1"></text><text x="550.0" y="30.0" class="svg-text" font-size="15" text-anchor="middle" font-weight="600" >pair 16</text><text x="550.0" y="50.0" class="svg-soft" font-size="12" text-anchor="middle" font-weight="400" >speed 0.01 rad / position</text><circle cx="550" cy="150" r="72" class="c-cell"/><line x1="614" y1="150" x2="622" y2="150" class="ln-faint"/><line id="ck-h2" x1="550" y1="150" x2="612" y2="150" class="ln-sky ck-hand"/><circle cx="550" cy="150" r="4" class="dot-sky"/><text x="550.0" y="250.0" class="svg-faint" font-size="12" text-anchor="middle" font-weight="400" >full turn every 628 positions</text><text x="550.0" y="276.0" class="svg-mono" font-size="13" text-anchor="middle" font-weight="400" id="ck-t2"></text><text x="550.0" y="298.0" class="svg-mono" font-size="12.5" text-anchor="middle" font-weight="400" id="ck-c2"></text><text x="770.0" y="30.0" class="svg-text" font-size="15" text-anchor="middle" font-weight="600" >pair 24</text><text x="770.0" y="50.0" class="svg-soft" font-size="12" text-anchor="middle" font-weight="400" >speed 0.001 rad / position</text><circle cx="770" cy="150" r="72" class="c-cell"/><line x1="834" y1="150" x2="842" y2="150" class="ln-faint"/><line id="ck-h3" x1="770" y1="150" x2="832" y2="150" class="ln-sky ck-hand"/><circle cx="770" cy="150" r="4" class="dot-sky"/><text x="770.0" y="250.0" class="svg-faint" font-size="12" text-anchor="middle" font-weight="400" >full turn every 6,283 positions</text><text x="770.0" y="276.0" class="svg-mono" font-size="13" text-anchor="middle" font-weight="400" id="ck-t3"></text><text x="770.0" y="298.0" class="svg-mono" font-size="12.5" text-anchor="middle" font-weight="400" id="ck-c3"></text><text x="990.0" y="30.0" class="svg-text" font-size="15" text-anchor="middle" font-weight="600" >pair 31</text><text x="990.0" y="50.0" class="svg-soft" font-size="12" text-anchor="middle" font-weight="400" >speed 0.0001334 rad / position</text><circle cx="990" cy="150" r="72" class="c-cell"/><line x1="1054" y1="150" x2="1062" y2="150" class="ln-faint"/><line id="ck-h4" x1="990" y1="150" x2="1052" y2="150" class="ln-sky ck-hand"/><circle cx="990" cy="150" r="4" class="dot-sky"/><text x="990.0" y="250.0" class="svg-faint" font-size="12" text-anchor="middle" font-weight="400" >full turn every 47,117 positions</text><text x="990.0" y="276.0" class="svg-mono" font-size="13" text-anchor="middle" font-weight="400" id="ck-t4"></text><text x="990.0" y="298.0" class="svg-mono" font-size="12.5" text-anchor="middle" font-weight="400" id="ck-c4"></text></svg>
+    <div class="wctl">
+      <button type="button" id="ck-play">Play</button><button type="button" id="ck-m">−1</button><button type="button" id="ck-p">+1</button>
+      <label>position <input class="wide" type="range" id="ck-pos" min="0" max="4096" step="1" value="0" aria-label="Position"></label><span class="tv" id="ck-pv">0</span>
+    </div>
+    <figcaption><b>Five of the 32 pairs of a 64-number head (base 10,000).</b> Each hand points at angle position × speed, and its (cos, sin) are exactly the numbers RoPE multiplies that pair by. Pairs 0, 8, 16 and 24 are each 10 times slower than the one before, so pair 0 completes a turn every 6.3 positions and pair 24 every 6,283.</figcaption>
+  </figure>
+  <p><strong>Where the clock picture breaks.</strong> A clock's hands move in neat whole-number ratios (60 seconds in a minute, 60 minutes in an hour), so the whole clock repeats exactly every 12 hours. RoPE's speeds are a smooth chain of non-round ratios, so the pattern of all the hands together never exactly repeats. More importantly, the model never "reads the time" from one hand. It only ever sees the <em>difference</em> between two tokens' hands, through the dot product, and each pair's arrow also carries content (its length and starting direction come from what the token means), not only position.</p>
+  <p>Here is how slow the slowest hands are in real models, and how many of them never finish even one turn within the text lengths the model was trained on. Keep that last column in mind for section 09.</p>
+  <table class="tbl"><tr><th>Head</th><th class="num">Pairs</th><th class="num">Base</th><th class="num">Fastest pair: full turn every</th><th class="num">Slowest pair: full turn every</th><th class="num">Trained on</th><th class="num">Pairs that never finish one turn in training</th></tr><tr><td>A 64-number head (widget above)</td><td class="num">32</td><td class="num">10,000</td><td class="num">6.3 positions</td><td class="num">47,117 positions</td><td class="num">–</td><td class="num">–</td></tr><tr><td>Llama 2 7B</td><td class="num">64</td><td class="num">10,000</td><td class="num">6.3 positions</td><td class="num">54,410 positions</td><td class="num">4,096 tokens</td><td class="num">18 of 64</td></tr><tr><td>Llama 3 8B</td><td class="num">64</td><td class="num">500,000</td><td class="num">6.3 positions</td><td class="num">2,559,196 positions</td><td class="num">8,192 tokens</td><td class="num">29 of 64</td></tr></table>
+
+  <h2><span class="no">05</span>The full rule, step by step</h2>
+  <p>Let's do a whole query by hand. To keep it tiny, take a head of only 4 numbers, so there are 2 pairs, and use base 100 so that the speeds are round: pair 0 turns 1 radian per position and pair 1 turns 100<sup>−2/4</sup> = 0.1. The query of our token is q = [1.0, 0.5, −0.5, 1.0], and the token sits at position 2.</p>
+  <ol>
+    <li><strong>Split into pairs.</strong> Pair 0 is (1.0, 0.5) and pair 1 is (−0.5, 1.0). Here we pair neighbouring numbers; section 07 shows the other common layout.</li>
+    <li><strong>Work out each pair's angle.</strong> The angle is position × speed: pair 0 turns by 2 × 1 = 2 radians, and pair 1 by 2 × 0.1 = 0.2 radians.</li>
+    <li><strong>Rotate each pair with the formula from section 02.</strong> For pair 0, cos 2 = −0.4161 and sin 2 = 0.9093, so x′ = 1.0·(−0.4161) − 0.5·0.9093 = −0.8708 and y′ = 1.0·0.9093 + 0.5·(−0.4161) = 0.7012. For pair 1, cos 0.2 = 0.9801 and sin 0.2 = 0.1987, which gives (−0.6887, 0.8807).</li>
+    <li><strong>Put the pairs back together.</strong> The rotated query is [−0.8708, 0.7012, −0.6887, 0.8807]. It has the same shape as before, and each pair has the same length as before.</li>
+  </ol>
+  <p>The key goes through exactly the same steps using its own position. Here is the same thing in NumPy, followed by a check that the score depends only on the distance:</p>
+<pre class="code"><span class="k">import</span> numpy <span class="k">as</span> np
+
+<span class="k">def</span> <span class="f">rope</span>(x, pos, base=<span class="n">10000.0</span>):
+    <span class="s">""</span>"Rotate one head vector <span class="f">x</span> (length hd) <span class="k">for</span> a token at position pos.
+    Pairs <span class="f">are</span> (x[<span class="n">0</span>], x[<span class="n">1</span>]), (x[<span class="n">2</span>], x[<span class="n">3</span>]), ... (interleaved).<span class="s">""</span>"
+    hd = <span class="f">len</span>(x)
+    theta = base ** (-np.<span class="f">arange</span>(<span class="n">0</span>, hd, <span class="n">2</span>) / hd)    <span class="cm"># one speed per pair</span>
+    angle = pos * theta                             <span class="cm"># how far each pair turns</span>
+    c, s = np.<span class="f">cos</span>(angle), np.<span class="f">sin</span>(angle)
+    a, b = x[<span class="n">0</span>::<span class="n">2</span>], x[<span class="n">1</span>::<span class="n">2</span>]                         <span class="cm"># 1st and 2nd number of each pair</span>
+    out = np.<span class="f">empty_like</span>(x)
+    out[<span class="n">0</span>::<span class="n">2</span>] = a * c - b * s
+    out[<span class="n">1</span>::<span class="n">2</span>] = a * s + b * c
+    <span class="k">return</span> out
+
+q = np.<span class="f">array</span>([<span class="n">1.0</span>, <span class="n">0.5</span>, -<span class="n">0.5</span>, <span class="n">1.0</span>])    <span class="cm"># query of one token (hd = 4: two pairs)</span>
+k = np.<span class="f">array</span>([<span class="n">0.8</span>, -<span class="n">0.3</span>, <span class="n">0.6</span>, <span class="n">0.2</span>])    <span class="cm"># key of another token</span>
+<span class="f">print</span>(<span class="s">"speeds:"</span>, <span class="n">100.0</span> ** (-np.<span class="f">arange</span>(<span class="n">0</span>, <span class="n">4</span>, <span class="n">2</span>) / <span class="n">4</span>))
+<span class="f">print</span>(<span class="s">"q at position 2:"</span>, np.<span class="f">round</span>(<span class="f">rope</span>(q, <span class="n">2</span>, base=<span class="n">100</span>), <span class="n">4</span>))
+<span class="k">for</span> m, n <span class="k">in</span> [(<span class="n">2</span>, <span class="n">0</span>), (<span class="n">3</span>, <span class="n">1</span>), (<span class="n">12</span>, <span class="n">10</span>), (<span class="n">0</span>, <span class="n">2</span>)]:
+    <span class="f">print</span>(<span class="s">f"query at {m:2}, key at {n:2}: score"</span>, <span class="f">round</span>(<span class="f">rope</span>(q, m, base=<span class="n">100</span>) @ <span class="f">rope</span>(k, n, base=<span class="n">100</span>), <span class="n">4</span>))
+
+<span class="out">speeds: [1.  0.1]</span>
+<span class="out">q at position 2: [-0.8708  0.7012 -0.6887  0.8807]</span>
+<span class="out">query at  2, key at  0: score -1.1441</span>
+<span class="out">query at  3, key at  1: score -1.1441</span>
+<span class="out">query at 12, key at 10: score -1.1441</span>
+<span class="out">query at  0, key at  2: score 0.4071</span></pre>
+  <p>The score is the sum of the two pairs' dot products, and each pair's dot product depends only on m − n (section 03), so the total does too. That is the whole proof. Without RoPE the score would be 0.55 for every pair of positions.</p>
+  <p><strong>The general rule with shapes.</strong> In a real layer you do this for every token, every head, and every pair at once. For Llama 3 8B the queries have shape (T, 32, 128): T tokens, 32 heads, 128 numbers per head, which means 64 pairs per head. The angle for token t and pair i is t × θ<sub>i</sub>, and it is <strong>the same for every head and every layer</strong>, so you compute one table of angles of shape (T, 64), take its cos and sin, and reuse them everywhere. The heatmap below is exactly that cos table for a 64-number head.</p>
+  <figure class="fig">
+    <p class="fig-hint">Move the mouse over (or tap) any cell to see its position, pair, speed, angle, cos and sin.</p>
+    <svg id="hm-svg" viewBox="0 0 1100 400" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Heatmap of cos(position times speed) for positions 0 to 63 and pairs 0 to 31 of a 64-number head with base 10,000. Top rows flicker between plus and minus quickly; bottom rows stay near plus one."></svg>
+    <div class="readout" id="hm-readout"></div>
+    <figcaption><b>The cos table: cos(position × θ<sub>i</sub>) for 64 positions and 32 pairs (base 10,000).</b> Green is positive and orange is negative; the stronger the colour, the closer to ±1. The fast pairs at the top flip sign every few positions, while the slow pairs at the bottom stay close to 1 over this whole range, because they have hardly turned yet.</figcaption>
+  </figure>
+
+  <h2><span class="no">06</span>Where RoPE sits inside the model</h2>
+  <p>A model that uses RoPE does <strong>not</strong> add any position vector to the embeddings at the bottom. Llama has no equivalent of GPT-2's position table. Instead, position enters <strong>inside every attention layer</strong>: the layer first projects each token into a query, a key and a value (topic 10), splits them into heads (topic 11), and then turns the queries and keys before computing the scores.</p>
+  <figure class="fig">
+    <svg viewBox="0 0 1100 380" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="One attention layer of Llama 3 8B. The input (T, 4096) goes through three projections. Queries (T, 32, 128) and keys (T, 8, 128) are rotated using a shared cos and sin table indexed by each token's position. Values (T, 8, 128) are not rotated. Then scores, softmax and the weighted sum of values, and the output projection back to (T, 4096)."><defs><marker id="ff-faint" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="mk-faint"/></marker><marker id="ff-sky" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="mk-sky"/></marker><marker id="ff-peach" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="mk-peach"/></marker><marker id="ff-mint" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="mk-mint"/></marker></defs><rect x="20.0" y="160.0" width="150.0" height="60.0" rx="8" class="c-cell" /><text x="95.0" y="186.0" class="svg-text" font-size="14" text-anchor="middle" font-weight="600" >input x</text><text x="95.0" y="206.0" class="svg-mono" font-size="12.5" text-anchor="middle" font-weight="400" >(T, 4096)</text><path d="M170 190 C 200 190, 200 80, 226 80" class="a-line" marker-end="url(#ff-faint)" /><rect x="230.0" y="58.0" width="110.0" height="44.0" rx="8" class="c-cell" /><text x="285.0" y="85.0" class="svg-mono" font-size="13" text-anchor="middle" font-weight="400" >q_proj</text><path d="M340 80 H372" class="a-line" marker-end="url(#ff-faint)" /><rect x="376.0" y="54.0" width="140.0" height="52.0" rx="8" class="c-cell" /><text x="446.0" y="76.0" class="svg-text" font-size="14" text-anchor="middle" font-weight="600" >Q</text><text x="446.0" y="95.0" class="svg-mono" font-size="12" text-anchor="middle" font-weight="400" >(T, 32, 128)</text><path d="M516 80 H548" class="a-line" marker-end="url(#ff-faint)" /><rect x="552.0" y="54.0" width="170.0" height="52.0" rx="8" class="c-sky" /><text x="637.0" y="77.0" class="svg-text" font-size="13.5" text-anchor="middle" font-weight="600" >RoPE: rotate pairs</text><text x="637.0" y="96.0" class="svg-soft" font-size="12" text-anchor="middle" font-weight="400" >same shape out</text><path d="M722 80 C 760 80, 760 190, 788 190" class="a-line" marker-end="url(#ff-faint)" /><path d="M170 190 C 200 190, 200 190, 226 190" class="a-line" marker-end="url(#ff-faint)" /><rect x="230.0" y="168.0" width="110.0" height="44.0" rx="8" class="c-cell" /><text x="285.0" y="195.0" class="svg-mono" font-size="13" text-anchor="middle" font-weight="400" >k_proj</text><path d="M340 190 H372" class="a-line" marker-end="url(#ff-faint)" /><rect x="376.0" y="164.0" width="140.0" height="52.0" rx="8" class="c-cell" /><text x="446.0" y="186.0" class="svg-text" font-size="14" text-anchor="middle" font-weight="600" >K</text><text x="446.0" y="205.0" class="svg-mono" font-size="12" text-anchor="middle" font-weight="400" >(T, 8, 128)</text><path d="M516 190 H548" class="a-line" marker-end="url(#ff-faint)" /><rect x="552.0" y="164.0" width="170.0" height="52.0" rx="8" class="c-sky" /><text x="637.0" y="187.0" class="svg-text" font-size="13.5" text-anchor="middle" font-weight="600" >RoPE: rotate pairs</text><text x="637.0" y="206.0" class="svg-soft" font-size="12" text-anchor="middle" font-weight="400" >same shape out</text><path d="M722 190 C 760 190, 760 190, 788 190" class="a-line" marker-end="url(#ff-faint)" /><path d="M170 190 C 200 190, 200 300, 226 300" class="a-line" marker-end="url(#ff-faint)" /><rect x="230.0" y="278.0" width="110.0" height="44.0" rx="8" class="c-cell" /><text x="285.0" y="305.0" class="svg-mono" font-size="13" text-anchor="middle" font-weight="400" >v_proj</text><path d="M340 300 H372" class="a-line" marker-end="url(#ff-faint)" /><rect x="376.0" y="274.0" width="140.0" height="52.0" rx="8" class="c-cell" /><text x="446.0" y="296.0" class="svg-text" font-size="14" text-anchor="middle" font-weight="600" >V</text><text x="446.0" y="315.0" class="svg-mono" font-size="12" text-anchor="middle" font-weight="400" >(T, 8, 128)</text><path d="M516 300 H548" class="a-line" marker-end="url(#ff-faint)" /><rect x="552.0" y="274.0" width="170.0" height="52.0" rx="8" class="c-cell" stroke-dasharray="5 4"/><text x="637.0" y="297.0" class="svg-text" font-size="13.5" text-anchor="middle" font-weight="600" >no rotation</text><text x="637.0" y="316.0" class="svg-soft" font-size="12" text-anchor="middle" font-weight="400" >values carry content</text><path d="M722 300 C 760 300, 760 190, 788 190" class="a-line" marker-end="url(#ff-faint)" /><rect x="552.0" y="6.0" width="170.0" height="34.0" rx="8" class="c-butter" /><text x="637.0" y="28.0" class="svg-text" font-size="13" text-anchor="middle" font-weight="600" >cos / sin table</text><text x="740.0" y="22.0" class="svg-soft" font-size="12" text-anchor="start" font-weight="400" >one row per position,</text><text x="740.0" y="37.0" class="svg-soft" font-size="12" text-anchor="start" font-weight="400" >64 cos + 64 sin, shared by all layers</text><path d="M605 40 V52" class="a-line" marker-end="url(#ff-faint)" /><path d="M552 23 H532 V180 H548" class="a-line" marker-end="url(#ff-faint)" stroke-dasharray="4 3"/><rect x="792.0" y="150.0" width="150.0" height="80.0" rx="8" class="c-mint" /><text x="867.0" y="176.0" class="svg-text" font-size="14" text-anchor="middle" font-weight="600" >attention</text><text x="867.0" y="196.0" class="svg-mono" font-size="11.5" text-anchor="middle" font-weight="400" >softmax(QKᵀ/√128)·V</text><text x="867.0" y="215.0" class="svg-mono" font-size="12" text-anchor="middle" font-weight="400" >(T, 32, 128)</text><path d="M942 190 H968" class="a-line" marker-end="url(#ff-faint)" /><rect x="972.0" y="160.0" width="112.0" height="60.0" rx="8" class="c-cell" /><text x="1028.0" y="186.0" class="svg-mono" font-size="13" text-anchor="middle" font-weight="400" >o_proj</text><text x="1028.0" y="206.0" class="svg-mono" font-size="12" text-anchor="middle" font-weight="400" >(T, 4096)</text><text x="637.0" y="368.0" class="svg-faint" font-size="12.5" text-anchor="middle" font-weight="400" >K and V each have 8 heads, shared by groups of 4 query heads (GQA, covered later)</text></svg>
+    <figcaption><b>One attention layer of Llama 3 8B, with RoPE in place.</b> Queries and keys are turned using one shared cos/sin table, looked up by each token's position. Values are not turned. The shapes don't change: RoPE takes a (T, heads, 128) tensor and returns one of the same shape.</figcaption>
+  </figure>
+  <ul>
+    <li><strong>Why only queries and keys?</strong> Position should affect <em>who looks at whom</em>, and that is decided entirely by the scores, which come from queries and keys. Values are the content that gets mixed together once the weights are decided. Turning the values would stamp position information into that content, and the clean "only distance matters" property would no longer hold for the layer's output.</li>
+    <li><strong>Why after the projection?</strong> The rotation must act on the exact vectors whose dot product becomes the score. If you turned the input x and then projected it, the projection matrix would scramble the pairs and the property would be lost.</li>
+    <li><strong>Why in every layer?</strong> The positions are not carried along in the residual stream, as they are with GPT-2's added positions; each layer re-applies them to its own fresh queries and keys. That is cheap, as section 08 shows.</li>
+  </ul>
+  <div class="blk sage">
+    <span class="tag">In your engine</span>
+    <p>Your GPT-2 engine has <strong>no RoPE</strong>, and adding it would make your answers wrong. GPT-2 uses learned absolute positions (topic 13): <code>wpe.weight</code> has shape (1024, 768) in the safetensors file, and you add row t of it to row (token id) of <code>wte.weight</code> (50257, 768) once, before the first block (<code>h.0</code>). The golden tensor <code>p0.hidden.0</code> is exactly that sum. Inside each block, <code>h.N.attn.c_attn.weight</code> (768, 2304), stored as (in, out), produces the query, key and value, and they go straight into the scores with no rotation.</p>
+    <p>When you move to Llama, the pieces swap: remove the position-table addition, and insert "turn Q and K" between the projection and the scores in every layer. A good first test is that a single token at position 0 gives the same result with and without RoPE, because cos 0 = 1 and sin 0 = 0 mean nothing turns.</p>
+  </div>
+
+  <h2><span class="no">07</span>Two ways to pair the numbers</h2>
+  <p>Which numbers form a pair is a choice. Meta's original Llama code pairs <strong>neighbours</strong>: numbers 0 and 1, then 2 and 3, and so on (it does this by viewing each pair as one complex number). Hugging Face's Llama code instead pairs number i with number i + hd/2: it <strong>splits the head into two halves</strong> and pairs the first half with the second, using a helper called <code>rotate_half</code>. vLLM supports both, calling the half-split layout "NeoX style" and the neighbour layout "GPT-J style", after the GPT-NeoX and GPT-J code bases that used them.</p>
+  <figure class="fig">
+    <svg viewBox="0 0 1100 330" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="An 8-number head shown twice. Interleaved pairing joins numbers 0 and 1, 2 and 3, 4 and 5, 6 and 7. Split-halves pairing joins 0 and 4, 1 and 5, 2 and 6, 3 and 7. Same colour means same pair and same speed."><text x="20.0" y="58.0" class="svg-text" font-size="15" text-anchor="start" font-weight="600" >Interleaved pairs</text><text x="20.0" y="80.0" class="svg-soft" font-size="12.5" text-anchor="start" font-weight="400" >Meta's original Llama code, “GPT-J style”</text><rect x="380.0" y="40.0" width="70.0" height="44.0" rx="6" class="c-sky" /><text x="415.0" y="68.0" class="svg-mono" font-size="15" text-anchor="middle" font-weight="400" >0</text><rect x="460.0" y="40.0" width="70.0" height="44.0" rx="6" class="c-sky" /><text x="495.0" y="68.0" class="svg-mono" font-size="15" text-anchor="middle" font-weight="400" >1</text><rect x="540.0" y="40.0" width="70.0" height="44.0" rx="6" class="c-mint" /><text x="575.0" y="68.0" class="svg-mono" font-size="15" text-anchor="middle" font-weight="400" >2</text><rect x="620.0" y="40.0" width="70.0" height="44.0" rx="6" class="c-mint" /><text x="655.0" y="68.0" class="svg-mono" font-size="15" text-anchor="middle" font-weight="400" >3</text><rect x="700.0" y="40.0" width="70.0" height="44.0" rx="6" class="c-peach" /><text x="735.0" y="68.0" class="svg-mono" font-size="15" text-anchor="middle" font-weight="400" >4</text><rect x="780.0" y="40.0" width="70.0" height="44.0" rx="6" class="c-peach" /><text x="815.0" y="68.0" class="svg-mono" font-size="15" text-anchor="middle" font-weight="400" >5</text><rect x="860.0" y="40.0" width="70.0" height="44.0" rx="6" class="c-butter" /><text x="895.0" y="68.0" class="svg-mono" font-size="15" text-anchor="middle" font-weight="400" >6</text><rect x="940.0" y="40.0" width="70.0" height="44.0" rx="6" class="c-butter" /><text x="975.0" y="68.0" class="svg-mono" font-size="15" text-anchor="middle" font-weight="400" >7</text><path d="M415.0 88 Q 455.0 112 495.0 88" class="a-line"/><text x="455.0" y="124.0" class="svg-soft" font-size="12" text-anchor="middle" font-weight="400" >pair 0</text><path d="M575.0 88 Q 615.0 112 655.0 88" class="a-line"/><text x="615.0" y="124.0" class="svg-soft" font-size="12" text-anchor="middle" font-weight="400" >pair 1</text><path d="M735.0 88 Q 775.0 112 815.0 88" class="a-line"/><text x="775.0" y="124.0" class="svg-soft" font-size="12" text-anchor="middle" font-weight="400" >pair 2</text><path d="M895.0 88 Q 935.0 112 975.0 88" class="a-line"/><text x="935.0" y="124.0" class="svg-soft" font-size="12" text-anchor="middle" font-weight="400" >pair 3</text><text x="20.0" y="208.0" class="svg-text" font-size="15" text-anchor="start" font-weight="600" >Split halves</text><text x="20.0" y="230.0" class="svg-soft" font-size="12.5" text-anchor="start" font-weight="400" >Hugging Face rotate_half, “NeoX style”</text><rect x="380.0" y="190.0" width="70.0" height="44.0" rx="6" class="c-sky" /><text x="415.0" y="218.0" class="svg-mono" font-size="15" text-anchor="middle" font-weight="400" >0</text><rect x="460.0" y="190.0" width="70.0" height="44.0" rx="6" class="c-mint" /><text x="495.0" y="218.0" class="svg-mono" font-size="15" text-anchor="middle" font-weight="400" >1</text><rect x="540.0" y="190.0" width="70.0" height="44.0" rx="6" class="c-peach" /><text x="575.0" y="218.0" class="svg-mono" font-size="15" text-anchor="middle" font-weight="400" >2</text><rect x="620.0" y="190.0" width="70.0" height="44.0" rx="6" class="c-butter" /><text x="655.0" y="218.0" class="svg-mono" font-size="15" text-anchor="middle" font-weight="400" >3</text><rect x="700.0" y="190.0" width="70.0" height="44.0" rx="6" class="c-sky" /><text x="735.0" y="218.0" class="svg-mono" font-size="15" text-anchor="middle" font-weight="400" >4</text><rect x="780.0" y="190.0" width="70.0" height="44.0" rx="6" class="c-mint" /><text x="815.0" y="218.0" class="svg-mono" font-size="15" text-anchor="middle" font-weight="400" >5</text><rect x="860.0" y="190.0" width="70.0" height="44.0" rx="6" class="c-peach" /><text x="895.0" y="218.0" class="svg-mono" font-size="15" text-anchor="middle" font-weight="400" >6</text><rect x="940.0" y="190.0" width="70.0" height="44.0" rx="6" class="c-butter" /><text x="975.0" y="218.0" class="svg-mono" font-size="15" text-anchor="middle" font-weight="400" >7</text><path d="M415.0 188 V180 H735.0 V188" class="ln-sky" fill="none" style="stroke-width: 2"/><path d="M495.0 188 V168 H815.0 V188" class="ln-mint" fill="none" style="stroke-width: 2"/><path d="M575.0 188 V156 H895.0 V188" class="ln-peach" fill="none" style="stroke-width: 2"/><path d="M655.0 188 V144 H975.0 V188" class="ln-butter" fill="none" style="stroke-width: 2"/><text x="415.0" y="256.0" class="svg-soft" font-size="12" text-anchor="middle" font-weight="400" >pair 0</text><text x="735.0" y="256.0" class="svg-soft" font-size="12" text-anchor="middle" font-weight="400" >pair 0</text><text x="495.0" y="256.0" class="svg-soft" font-size="12" text-anchor="middle" font-weight="400" >pair 1</text><text x="815.0" y="256.0" class="svg-soft" font-size="12" text-anchor="middle" font-weight="400" >pair 1</text><text x="575.0" y="256.0" class="svg-soft" font-size="12" text-anchor="middle" font-weight="400" >pair 2</text><text x="895.0" y="256.0" class="svg-soft" font-size="12" text-anchor="middle" font-weight="400" >pair 2</text><text x="655.0" y="256.0" class="svg-soft" font-size="12" text-anchor="middle" font-weight="400" >pair 3</text><text x="975.0" y="256.0" class="svg-soft" font-size="12" text-anchor="middle" font-weight="400" >pair 3</text><text x="380.0" y="296.0" class="svg-faint" font-size="12.5" text-anchor="start" font-weight="400" >Same colour = same pair = same speed. Both are correct RoPE, but the weights</text><text x="380.0" y="314.0" class="svg-faint" font-size="12.5" text-anchor="start" font-weight="400" >must have been trained (or permuted) for the layout you use.</text></svg>
+    <figcaption><b>The same 8-number head, paired two ways.</b> Both layouts are valid RoPE with the same speeds. What matters is that the rotation layout matches the layout the weights were trained with.</figcaption>
+  </figure>
+  <p>Hugging Face can use a different layout from Meta and still give the same answers because its conversion script <strong>reorders the rows of the query and key weight matrices</strong> when it converts Meta's checkpoint. Within each head, the rows that produce the first number of every pair (0, 2, 4, …) are moved to the first half, and the rows for the second numbers (1, 3, 5, …) to the second half. The script's <code>permute</code> function does this for <code>wq</code> and <code>wk</code> only; values are not rotated, so <code>wv</code> is left alone. Here is that check in NumPy, including what happens if you mix the two:</p>
+<pre class="code"><span class="k">import</span> numpy <span class="k">as</span> np
+rng = np.random.<span class="f">default_rng</span>(<span class="n">0</span>)
+
+<span class="k">def</span> <span class="f">cos_sin</span>(hd, pos, base=<span class="n">10000.0</span>):
+    angle = pos * base ** (-np.<span class="f">arange</span>(<span class="n">0</span>, hd, <span class="n">2</span>) / hd)
+    <span class="k">return</span> np.<span class="f">cos</span>(angle), np.<span class="f">sin</span>(angle)
+
+<span class="k">def</span> <span class="f">rope_interleaved</span>(x, pos):           <span class="cm"># pairs (0,1), (2,3), ...   Meta's original code</span>
+    c, s = <span class="f">cos_sin</span>(<span class="f">len</span>(x), pos)
+    a, b = x[<span class="n">0</span>::<span class="n">2</span>], x[<span class="n">1</span>::<span class="n">2</span>]
+    out = np.<span class="f">empty_like</span>(x)
+    out[<span class="n">0</span>::<span class="n">2</span>], out[<span class="n">1</span>::<span class="n">2</span>] = a * c - b * s, a * s + b * c
+    <span class="k">return</span> out
+
+<span class="k">def</span> <span class="f">rope_halves</span>(x, pos):                <span class="cm"># pairs (0,4), (1,5), ...   Hugging Face rotate_half</span>
+    c, s = <span class="f">cos_sin</span>(<span class="f">len</span>(x), pos)
+    a, b = x[:<span class="f">len</span>(x) // <span class="n">2</span>], x[<span class="f">len</span>(x) // <span class="n">2</span>:]
+    <span class="k">return</span> np.<span class="f">concatenate</span>([a * c - b * s, a * s + b * c])
+
+<span class="k">def</span> <span class="f">permute</span>(w, n_heads):                <span class="cm"># what HF's conversion script does to wq and wk</span>
+    d_out, d_in = w.shape
+    <span class="k">return</span> w.<span class="f">reshape</span>(n_heads, d_out // n_heads // <span class="n">2</span>, <span class="n">2</span>, d_in).<span class="f">transpose</span>(<span class="n">0</span>, <span class="n">2</span>, <span class="n">1</span>, <span class="n">3</span>).<span class="f">reshape</span>(d_out, d_in)
+
+d, n_heads = <span class="n">8</span>, <span class="n">1</span>                       <span class="cm"># one tiny head of 8 numbers</span>
+Wq, Wk = rng.<span class="f">standard_normal</span>((d, d)), rng.<span class="f">standard_normal</span>((d, d))
+x1, x2 = rng.<span class="f">standard_normal</span>(d), rng.<span class="f">standard_normal</span>(d)    <span class="cm"># two tokens</span>
+m, n = <span class="n">5</span>, <span class="n">2</span>                             <span class="cm"># their positions</span>
+
+meta = <span class="f">rope_interleaved</span>(Wq @ x1, m) @ <span class="f">rope_interleaved</span>(Wk @ x2, n)
+hf   = <span class="f">rope_halves</span>(<span class="f">permute</span>(Wq, n_heads) @ x1, m) @ <span class="f">rope_halves</span>(<span class="f">permute</span>(Wk, n_heads) @ x2, n)
+bug  = <span class="f">rope_halves</span>(Wq @ x1, m) @ <span class="f">rope_halves</span>(Wk @ x2, n)  <span class="cm"># Meta weights, HF-style rotation</span>
+<span class="f">print</span>(<span class="s">"Meta weights + interleaved:"</span>, <span class="f">round</span>(meta, <span class="n">4</span>))
+<span class="f">print</span>(<span class="s">"HF weights   + halves     :"</span>, <span class="f">round</span>(hf, <span class="n">4</span>))
+<span class="f">print</span>(<span class="s">"Meta weights + halves     :"</span>, <span class="f">round</span>(bug, <span class="n">4</span>), <span class="s">" &lt;- wrong, and no error"</span>)
+<span class="f">print</span>(<span class="s">"rows after permute:"</span>, <span class="f">permute</span>(np.<span class="f">arange</span>(d)[:, <span class="n">None</span>] * np.<span class="f">ones</span>((<span class="n">1</span>, d)), n_heads)[:, <span class="n">0</span>].<span class="f">astype</span>(int))
+
+<span class="out">Meta weights + interleaved: 7.9032</span>
+<span class="out">HF weights   + halves     : 7.9032</span>
+<span class="out">Meta weights + halves     : 0.0209  &lt;- wrong, and no error</span>
+<span class="out">rows after permute: [0 2 4 6 1 3 5 7]</span></pre>
+  <p>The first two lines agree exactly, so the two layouts are the same model. The third line is the bug: the shapes are all correct, nothing crashes, and the score is simply wrong. A whole model built this way runs happily and produces bad text, and nothing in the code points at the rotation, so it can take a long time to find.</p>
+  <div class="blk peach">
+    <span class="tag">Common mistake</span>
+    <p>Mixing pairing layouts. Weights downloaded from the Hugging Face Hub for Llama-family models are already permuted for the <strong>split-halves</strong> layout. llama.cpp's converter permutes them back to <strong>neighbour pairs</strong> when it writes a GGUF file, because its own RoPE uses that layout. So the layout belongs to the weight file, not to the model's name. Always compare your output against a reference implementation on the same weights, layer by layer, rather than trusting that "it's Llama".</p>
+  </div>
+  <div class="blk sage">
+    <span class="tag">In your engine</span>
+    <p>When you add Llama, load the Hugging Face <code>model.safetensors</code> files and rotate with <strong>split halves</strong>, exactly as <code>rotate_half</code> does: for each head, the first 64 numbers are the "x" of the 64 pairs and the last 64 numbers are the "y". Unlike GPT-2's <code>Conv1D</code>, Llama's projection weights are stored as (out, in): <code>model.layers.0.self_attn.q_proj.weight</code> is (4096, 4096) and <code>k_proj.weight</code> is (1024, 4096) for Llama 3 8B. Build the golden file with Hugging Face's model and check the query and key after rotation in layer 0 before anything else. The classic bugs, in order of how often they bite, are the wrong pairing layout, positions that start at 1 instead of 0, a decode step that uses position 0 for the new token instead of "number of tokens already processed", and rotating the values too.</p>
+  </div>
+
+  <h2><span class="no">08</span>The engineer's view: cost, tables and precision</h2>
+  <p><strong>Compute is tiny.</strong> Rotating one pair is 4 multiplications and 2 additions, so 6 FLOPs (floating-point operations). For Llama 3 8B, each token has 32 query heads × 64 pairs plus 8 key heads × 64 pairs, which is 2,560 pairs, or 15,360 FLOPs per layer. The same layer's matrix multiplications have about 218 million weights, which costs about 2 × 218 M ≈ 436 million FLOPs per token (topic 1). RoPE is about <strong>0.0035%</strong> of that. In practice RoPE is usually <em>fused</em> into a neighbouring kernel (done inside the same GPU function as the projection or the attention) so that the queries and keys are not written to and read from memory an extra time just to be turned.</p>
+  <div class="stats">
+    <div class="stat mint"><div class="v">0</div><div class="k">learned weights. Everything comes from <code>rope_theta</code>, the head size and the position.</div></div>
+    <div class="stat sky"><div class="v">0.0035%</div><div class="k">of a Llama 3 8B layer's FLOPs per token: 15,360 out of about 436 million.</div></div>
+    <div class="stat butter"><div class="v">64 MiB</div><div class="k">for a float32 cos and sin table covering all 131,072 positions of Llama 3.1 (131,072 × 128 × 4 bytes), shared by all 32 layers.</div></div>
+  </div>
+  <ul>
+    <li><strong>Precompute the table once.</strong> The angles depend only on the position and the pair, so engines build a cos/sin table when the model loads and look up rows by position. vLLM's rotary layer, for example, builds a <code>cos_sin_cache</code> with one row per position. Hugging Face computes the values for the current positions on every forward pass instead.</li>
+    <li><strong>Compute the angles in float32.</strong> Angles get large: at position 100,000, pair 0's angle is 100,000 radians. bfloat16 can only store numbers near 100,000 in steps of 512, so 100,000 becomes 99,840 and 100,300 becomes 100,352, and the fast pairs end up pointing in essentially random directions. Hugging Face's rotary code deliberately switches autocast off and computes in float32 for this reason. Float32's step size near 100,000 is about 0.008, which is fine.</li>
+    <li><strong>The cache stores turned keys.</strong> A key's rotation depends only on its own position, which never changes, so the key-value cache (covered later) stores keys <em>after</em> RoPE and never has to touch them again. The new token's query is turned by its own position at each step.</li>
+  </ul>
+
+  <h2><span class="no">09</span>Going past the training length (more advanced)</h2>
+  <div class="blk butter">
+    <span class="tag">More advanced</span>
+    <p>You don't need this section to build your first engine. It explains the <code>rope_scaling</code> block you will see in many configs, so read it for the intuition and come back to the details when you serve a long-context model.</p>
+  </div>
+  <p><strong>What breaks.</strong> During training, the model only ever sees positions up to its training length, for example 8,192 for Llama 3. Fast pairs complete many turns in that range (pair 0 makes about 1,300), so the model has seen every angle they can produce. But the table in section 04 shows that 29 of Llama 3's 64 pairs never finish even one turn within 8,192 positions. Beyond that length these slow pairs produce angles the model has never seen during training, the attention scores stop making sense, and the output quickly becomes garbage. Every context-extension method is a way to keep the angles inside the range the model knows.</p>
+  <ul>
+    <li><strong>Position interpolation</strong> (Chen et al. 2023) divides every position by a factor s. With s = 8, position 16,000 is treated as 2,000, so all angles stay in the trained range. The price is that every pair turns 8× slower, so neighbouring tokens look 8× closer together on the fast pairs, which hurts the model's sense of what is right next to what. The paper reports that a short fine-tune (within 1,000 steps) recovers quality while extending LLaMA models to up to 32,768 tokens.</li>
+    <li><strong>NTK-aware scaling</strong> (first shared in a Reddit post in mid-2023 and later written up in the YaRN paper) raises the base instead: base′ = base × s<sup>hd / (hd − 2)</sup>. The fast pairs barely change, the slowest pair becomes exactly s times slower, and the pairs in between are stretched by intermediate amounts. For Llama 3 with s = 8 that would turn 500,000 into about 4.13 million.</li>
+    <li><strong>YaRN</strong> (Peng et al. 2023) treats pairs in groups. For each pair it counts how many full turns it makes within the original training length. Pairs with more than 32 turns (<code>beta_fast</code>) are left alone, pairs with fewer than 1 (<code>beta_slow</code>) are slowed down fully by s, and the ones in between are blended. It also multiplies the attention scores by (0.1 × ln s + 1)², about 1.46 for s = 8, a correction the authors found by experiment to work well at long lengths. Qwen2.5-7B-Instruct, for instance, ships with 32,768 positions and <code>rope_theta</code> 1,000,000, and its model card suggests adding a <code>"yarn"</code> rope_scaling with factor 4 for longer inputs, while warning that vLLM's static YaRN can hurt quality on short texts.</li>
+    <li><strong>Llama 3.1's <code>"llama3"</code> type</strong> follows the same "by parts" idea, measured in wavelength (positions per full turn). Its config says <code>factor</code> 8, <code>low_freq_factor</code> 1, <code>high_freq_factor</code> 4, <code>original_max_position_embeddings</code> 8,192, and <code>max_position_embeddings</code> 131,072. Pairs whose wavelength is shorter than 8,192 / 4 = 2,048 are kept as they are (29 pairs), pairs longer than 8,192 / 1 = 8,192 are made exactly 8× slower (29 pairs), and the 6 pairs in between are blended smoothly. Meta also continued training on long documents, so the model learned to use the new angles.</li>
+  </ul>
+  <figure class="fig">
+    <svg viewBox="0 0 1100 440" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Wavelength, in positions per full turn, of each of the 64 pairs of a Llama 3 head, on a log scale. The original line rises from 6.3 to 2.56 million. Position interpolation shifts the whole line up 8 times. NTK-aware scaling leaves the first pairs almost unchanged and lifts the last pairs about 8 times. Llama 3.1 keeps pairs 0 to 28 unchanged, blends 6 pairs, and makes pairs 35 to 63 exactly 8 times slower."><line x1="90" y1="390.0" x2="820" y2="390.0" class="a-grid"/><text x="80.0" y="394.0" class="svg-faint" font-size="11.5" text-anchor="end" font-weight="400" >1</text><line x1="90" y1="345.0" x2="820" y2="345.0" class="a-grid"/><text x="80.0" y="349.0" class="svg-faint" font-size="11.5" text-anchor="end" font-weight="400" >10</text><line x1="90" y1="300.0" x2="820" y2="300.0" class="a-grid"/><text x="80.0" y="304.0" class="svg-faint" font-size="11.5" text-anchor="end" font-weight="400" >100</text><line x1="90" y1="255.0" x2="820" y2="255.0" class="a-grid"/><text x="80.0" y="259.0" class="svg-faint" font-size="11.5" text-anchor="end" font-weight="400" >1,000</text><line x1="90" y1="210.0" x2="820" y2="210.0" class="a-grid"/><text x="80.0" y="214.0" class="svg-faint" font-size="11.5" text-anchor="end" font-weight="400" >10,000</text><line x1="90" y1="165.0" x2="820" y2="165.0" class="a-grid"/><text x="80.0" y="169.0" class="svg-faint" font-size="11.5" text-anchor="end" font-weight="400" >100,000</text><line x1="90" y1="120.0" x2="820" y2="120.0" class="a-grid"/><text x="80.0" y="124.0" class="svg-faint" font-size="11.5" text-anchor="end" font-weight="400" >1,000,000</text><line x1="90" y1="75.0" x2="820" y2="75.0" class="a-grid"/><text x="80.0" y="79.0" class="svg-faint" font-size="11.5" text-anchor="end" font-weight="400" >10<tspan baseline-shift='super' font-size='9'>7</tspan></text><line x1="90" y1="30.0" x2="820" y2="30.0" class="a-grid"/><text x="80.0" y="34.0" class="svg-faint" font-size="11.5" text-anchor="end" font-weight="400" >10<tspan baseline-shift='super' font-size='9'>8</tspan></text><text x="90.0" y="410.0" class="svg-faint" font-size="12" text-anchor="middle" font-weight="400" >0</text><text x="275.4" y="410.0" class="svg-faint" font-size="12" text-anchor="middle" font-weight="400" >16</text><text x="460.8" y="410.0" class="svg-faint" font-size="12" text-anchor="middle" font-weight="400" >32</text><text x="646.2" y="410.0" class="svg-faint" font-size="12" text-anchor="middle" font-weight="400" >48</text><text x="820.0" y="410.0" class="svg-faint" font-size="12" text-anchor="middle" font-weight="400" >63</text><text x="455.0" y="432.0" class="svg-soft" font-size="12.5" text-anchor="middle" font-weight="400" >pair index (0 = fastest)</text><text x="24.0" y="210.0" class="svg-soft" font-size="12.5" text-anchor="middle" font-weight="400" transform="rotate(-90 24 210.0)">positions per full turn</text><line x1="90" y1="213.9" x2="820" y2="213.9" class="ln-faint" stroke-dasharray="3 3"/><text x="96.0" y="207.9" class="svg-soft" font-size="12" text-anchor="start" font-weight="400" >trained length 8,192</text><line x1="90" y1="159.7" x2="820" y2="159.7" class="ln-faint" stroke-dasharray="3 3"/><text x="96.0" y="153.7" class="svg-soft" font-size="12" text-anchor="start" font-weight="400" >target length 131,072</text><polyline points="90.0,354.1 101.6,350.1 113.2,346.1 124.8,342.1 136.3,338.1 147.9,334.0 159.5,330.0 171.1,326.0 182.7,322.0 194.3,318.0 205.9,314.0 217.5,310.0 229.0,306.0 240.6,302.0 252.2,298.0 263.8,294.0 275.4,290.0 287.0,286.0 298.6,282.0 310.2,277.9 321.7,273.9 333.3,269.9 344.9,265.9 356.5,261.9 368.1,257.9 379.7,253.9 391.3,249.9 402.9,245.9 414.4,241.9 426.0,237.9 437.6,233.9 449.2,229.9 460.8,225.9 472.4,221.8 484.0,217.8 495.6,213.8 507.1,209.8 518.7,205.8 530.3,201.8 541.9,197.8 553.5,193.8 565.1,189.8 576.7,185.8 588.3,181.8 599.8,177.8 611.4,173.8 623.0,169.8 634.6,165.7 646.2,161.7 657.8,157.7 669.4,153.7 681.0,149.7 692.5,145.7 704.1,141.7 715.7,137.7 727.3,133.7 738.9,129.7 750.5,125.7 762.1,121.7 773.7,117.7 785.2,113.7 796.8,109.6 808.4,105.6 820.0,101.6" class="ln-sky" fill="none" /><polyline points="90.0,313.4 101.6,309.4 113.2,305.4 124.8,301.4 136.3,297.4 147.9,293.4 159.5,289.4 171.1,285.4 182.7,281.4 194.3,277.4 205.9,273.4 217.5,269.4 229.0,265.4 240.6,261.4 252.2,257.3 263.8,253.3 275.4,249.3 287.0,245.3 298.6,241.3 310.2,237.3 321.7,233.3 333.3,229.3 344.9,225.3 356.5,221.3 368.1,217.3 379.7,213.3 391.3,209.3 402.9,205.3 414.4,201.2 426.0,197.2 437.6,193.2 449.2,189.2 460.8,185.2 472.4,181.2 484.0,177.2 495.6,173.2 507.1,169.2 518.7,165.2 530.3,161.2 541.9,157.2 553.5,153.2 565.1,149.2 576.7,145.1 588.3,141.1 599.8,137.1 611.4,133.1 623.0,129.1 634.6,125.1 646.2,121.1 657.8,117.1 669.4,113.1 681.0,109.1 692.5,105.1 704.1,101.1 715.7,97.1 727.3,93.1 738.9,89.0 750.5,85.0 762.1,81.0 773.7,77.0 785.2,73.0 796.8,69.0 808.4,65.0 820.0,61.0" class="ln-peach" fill="none" stroke-dasharray="7 5"/><polyline points="90.0,354.1 101.6,349.4 113.2,344.8 124.8,340.1 136.3,335.5 147.9,330.8 159.5,326.2 171.1,321.5 182.7,316.9 194.3,312.2 205.9,307.6 217.5,302.9 229.0,298.3 240.6,293.6 252.2,289.0 263.8,284.3 275.4,279.6 287.0,275.0 298.6,270.3 310.2,265.7 321.7,261.0 333.3,256.4 344.9,251.7 356.5,247.1 368.1,242.4 379.7,237.8 391.3,233.1 402.9,228.5 414.4,223.8 426.0,219.2 437.6,214.5 449.2,209.9 460.8,205.2 472.4,200.6 484.0,195.9 495.6,191.3 507.1,186.6 518.7,182.0 530.3,177.3 541.9,172.6 553.5,168.0 565.1,163.3 576.7,158.7 588.3,154.0 599.8,149.4 611.4,144.7 623.0,140.1 634.6,135.4 646.2,130.8 657.8,126.1 669.4,121.5 681.0,116.8 692.5,112.2 704.1,107.5 715.7,102.9 727.3,98.2 738.9,93.6 750.5,88.9 762.1,84.3 773.7,79.6 785.2,75.0 796.8,70.3 808.4,65.6 820.0,61.0" class="ln-butter" fill="none" stroke-dasharray="2 4"/><polyline points="90.0,354.1 101.6,350.1 113.2,346.1 124.8,342.1 136.3,338.1 147.9,334.0 159.5,330.0 171.1,326.0 182.7,322.0 194.3,318.0 205.9,314.0 217.5,310.0 229.0,306.0 240.6,302.0 252.2,298.0 263.8,294.0 275.4,290.0 287.0,286.0 298.6,282.0 310.2,277.9 321.7,273.9 333.3,269.9 344.9,265.9 356.5,261.9 368.1,257.9 379.7,253.9 391.3,249.9 402.9,245.9 414.4,241.9 426.0,234.2 437.6,225.3 449.2,216.1 460.8,206.5 472.4,196.4 484.0,185.4 495.6,173.2 507.1,169.2 518.7,165.2 530.3,161.2 541.9,157.2 553.5,153.2 565.1,149.2 576.7,145.1 588.3,141.1 599.8,137.1 611.4,133.1 623.0,129.1 634.6,125.1 646.2,121.1 657.8,117.1 669.4,113.1 681.0,109.1 692.5,105.1 704.1,101.1 715.7,97.1 727.3,93.1 738.9,89.0 750.5,85.0 762.1,81.0 773.7,77.0 785.2,73.0 796.8,69.0 808.4,65.0 820.0,61.0" class="ln-mint" fill="none" /><line x1="838" y1="60" x2="870" y2="60" class="ln-sky" /><text x="878.0" y="64.0" class="svg-text" font-size="12.5" text-anchor="start" font-weight="400" >Llama 3 (base 500,000)</text><line x1="838" y1="102" x2="870" y2="102" class="ln-peach" stroke-dasharray="7 5"/><text x="878.0" y="106.0" class="svg-text" font-size="12.5" text-anchor="start" font-weight="400" >Position interpolation ×8:</text><text x="878.0" y="122.0" class="svg-soft" font-size="12.5" text-anchor="start" font-weight="400" >every pair 8× slower</text><line x1="838" y1="160" x2="870" y2="160" class="ln-butter" stroke-dasharray="2 4"/><text x="878.0" y="164.0" class="svg-text" font-size="12.5" text-anchor="start" font-weight="400" >NTK-aware: base raised to ≈</text><text x="878.0" y="180.0" class="svg-soft" font-size="12.5" text-anchor="start" font-weight="400" >4.13 M</text><line x1="838" y1="218" x2="870" y2="218" class="ln-mint" /><text x="878.0" y="222.0" class="svg-text" font-size="12.5" text-anchor="start" font-weight="400" >Llama 3.1 “llama3”: fast</text><text x="878.0" y="238.0" class="svg-soft" font-size="12.5" text-anchor="start" font-weight="400" >pairs kept, slow pairs 8×</text><text x="878.0" y="254.0" class="svg-soft" font-size="12.5" text-anchor="start" font-weight="400" >slower</text></svg>
+    <figcaption><b>How each method changes the 64 pairs of a Llama 3 head (positions per full turn, log scale).</b> Interpolation slows every pair, including the fast ones that never needed it. NTK-aware scaling and Llama 3.1's rule leave the fast pairs alone and mainly slow down the pairs that hadn't finished a turn within 8,192 positions. Where the green line hides the blue one, Llama 3.1 kept the pair unchanged; where it meets the orange line, it slowed the pair by exactly 8×.</figcaption>
+  </figure>
+  <p>For serving, the lesson is that <strong><code>rope_scaling</code> is part of the model</strong>. If your engine ignores it, Llama 3.1 still runs and still looks fine on short prompts, because the fast pairs are unchanged, but its long-context answers fall apart. Read <code>rope_theta</code>, <code>rope_scaling</code> and <code>max_position_embeddings</code> from <code>config.json</code> and build the cos/sin table from all three.</p>
+
+  <h2><span class="no">10</span>Checklist</h2>
+  <div class="pair">
+    <div class="blk mint">
+      <span class="tag">Do this</span>
+      <ul>
+        <li>Turn queries and keys, never values, in every layer, right after the projections and before the scores.</li>
+        <li>Count positions from 0, and give a newly generated token the position equal to the number of tokens before it.</li>
+        <li>Build one cos/sin table in float32 at load time from <code>rope_theta</code>, the head size and <code>rope_scaling</code>, and share it across layers.</li>
+        <li>Match the pairing layout to the weight file: split halves for Hugging Face Llama checkpoints, neighbour pairs for Meta's originals and for Llama models in GGUF files.</li>
+        <li>Test the rotated Q and K of layer 0 against a reference before testing whole-model logits.</li>
+      </ul>
+    </div>
+    <div class="blk peach">
+      <span class="tag">Common mistakes</span>
+      <ul>
+        <li>Using the wrong pairing layout, which gives wrong scores and bad text with no error at all.</li>
+        <li>Computing angles in bfloat16 or float16, which quietly breaks long positions.</li>
+        <li>Ignoring <code>rope_scaling</code>, which only shows up on long prompts.</li>
+        <li>Adding RoPE to GPT-2, or forgetting to remove the learned position table when switching to Llama.</li>
+      </ul>
+    </div>
+  </div>
+  <div class="blk sky">
+    <span class="tag">Say it in an interview</span>
+    <ul>
+      <li>"RoPE turns each pair of query and key dimensions by position × a per-pair frequency. Turning both vectors leaves their dot product depending only on the difference of the angles, so the score depends only on content and the relative distance m − n."</li>
+      <li>"It's applied to Q and K only, after the projection, in every layer. It has no parameters, costs a few FLOPs per pair, uses a precomputed cos/sin table, and the KV cache stores keys after rotation."</li>
+      <li>"Beyond the training length, the low-frequency pairs see angles they never saw in training. Position interpolation slows every pair; NTK-aware, YaRN and Llama 3.1's scaling slow mainly the low-frequency pairs and leave the high-frequency ones alone."</li>
+    </ul>
+  </div>
+
+  <div class="next">
+    <a href="13-positional-encodings.html">← Previous<b>13 · Positional encodings: absolute and learned</b></a>
+    <a href="15-layernorm-rmsnorm.html" style="text-align:right">Next<b>15 · LayerNorm and RMSNorm</b></a>
+  </div>
+</div>
+<script src="../assets/site.js?v=1"></script>
+<script>
+(function () {
+  const Q = [1.0, 0.5], K = [0.8, -0.3], TH = 0.5, C = 250, CY = 190, S = 140;
+  const $ = id => document.getElementById(id);
+  const sm = $('rs-m'), sn = $('rs-n'), out = $('rs-readout'), hist = $('rs-hist');
+  const f = (v, d) => v.toFixed(d).replace('-', '\u2212');
+  const rot = (v, a) => [v[0] * Math.cos(a) - v[1] * Math.sin(a), v[0] * Math.sin(a) + v[1] * Math.cos(a)];
+  const seen = [];
+  function arrow(el, lab, v) {
+    const x = C + v[0] * S, y = CY - v[1] * S, len = Math.hypot(v[0], v[1]);
+    const ux = v[0] / len, uy = v[1] / len;
+    el.setAttribute('x2', (x - ux * 6).toFixed(1)); el.setAttribute('y2', (y + uy * 6).toFixed(1));
+    lab.setAttribute('x', (C + v[0] * S + ux * 26).toFixed(1)); lab.setAttribute('y', (CY - v[1] * S - uy * 22 + 5).toFixed(1));
+  }
+  function draw() {
+    const m = +sm.value, n = +sn.value;
+    const q = rot(Q, m * TH), k = rot(K, n * TH), s = q[0] * k[0] + q[1] * k[1];
+    arrow($('rs-q'), $('rs-ql'), q); arrow($('rs-k'), $('rs-kl'), k);
+    const aq = Math.atan2(q[1], q[0]); let d = aq - Math.atan2(k[1], k[0]);
+    while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI;
+    const ak = aq - d, r = 46;
+    const p0 = [C + r * Math.cos(ak), CY - r * Math.sin(ak)], p1 = [C + r * Math.cos(aq), CY - r * Math.sin(aq)];
+    $('rs-arc').setAttribute('d', 'M' + p0[0].toFixed(1) + ' ' + p0[1].toFixed(1) + ' A' + r + ' ' + r + ' 0 0 ' + (d > 0 ? 0 : 1) + ' ' + p1[0].toFixed(1) + ' ' + p1[1].toFixed(1));
+    $('rs-mv').textContent = m; $('rs-nv').textContent = n;
+    out.innerHTML = 'query at position ' + m + ' turned by ' + m + ' \u00d7 0.5 = ' + f(m * TH, 1) + ' rad \u2192 (' + f(q[0], 3) + ', ' + f(q[1], 3) + ')<br>' +
+      'key at position ' + n + ' turned by ' + n + ' \u00d7 0.5 = ' + f(n * TH, 1) + ' rad \u2192 (' + f(k[0], 3) + ', ' + f(k[1], 3) + ')<br>' +
+      'distance m \u2212 n = <b>' + f(m - n, 0) + '</b>, &nbsp;score q \u00b7 k = <b>' + f(s, 4) + '</b> &nbsp;(without RoPE it would be 0.6500 at every position)';
+    const key = m + ',' + n;
+    if (!seen.length || seen[seen.length - 1].key !== key) { seen.push({ key, m, n, s }); if (seen.length > 8) seen.shift(); }
+    let h = '<text x="560" y="92" class="svg-soft" font-size="13">m</text><text x="620" y="92" class="svg-soft" font-size="13">n</text><text x="700" y="92" class="svg-soft" font-size="13">m \u2212 n</text><text x="800" y="92" class="svg-soft" font-size="13">score</text>';
+    seen.forEach((e, i) => {
+      const y = 118 + i * 30, same = (e.m - e.n) === (m - n);
+      if (same) h += '<rect x="548" y="' + (y - 20) + '" width="330" height="28" rx="6" class="c-mint"/>';
+      h += '<text x="560" y="' + y + '" class="svg-mono" font-size="14">' + e.m + '</text><text x="620" y="' + y + '" class="svg-mono" font-size="14">' + e.n + '</text>' +
+           '<text x="700" y="' + y + '" class="svg-mono" font-size="14">' + f(e.m - e.n, 0) + '</text><text x="800" y="' + y + '" class="svg-mono" font-size="14">' + f(e.s, 4) + '</text>';
+    });
+    hist.innerHTML = h;
+  }
+  function shift(by) {
+    const m = +sm.value + by, n = +sn.value + by;
+    if (m < +sm.min || n < +sn.min || m > +sm.max || n > +sn.max) return;
+    sm.value = m; sn.value = n; draw();
+  }
+  sm.addEventListener('input', draw); sn.addEventListener('input', draw);
+  $('rs-up').addEventListener('click', () => shift(1));
+  $('rs-dn').addEventListener('click', () => shift(-1));
+  $('rs-up5').addEventListener('click', () => shift(5));
+  draw();
+})();
+</script>
+<script>
+(function () {
+  const TH = [1.0, 0.1, 0.01, 0.001, 0.0001333521432163324], CX = [110, 330, 550, 770, 990], CY = 150, R = 62;
+  const $ = id => document.getElementById(id);
+  const sl = $('ck-pos'), lab = $('ck-pv'), play = $('ck-play');
+  const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const f = (v, d) => v.toFixed(d).replace('-', '\u2212');
+  let timer = null;
+  function draw() {
+    const p = +sl.value; lab.textContent = p;
+    TH.forEach((th, j) => {
+      const a = p * th, x = CX[j] + R * Math.cos(a), y = CY - R * Math.sin(a);
+      const h = $('ck-h' + j); h.setAttribute('x2', x.toFixed(1)); h.setAttribute('y2', y.toFixed(1));
+      const turns = a / (2 * Math.PI);
+      $('ck-t' + j).textContent = 'turned ' + (turns < 10 ? turns.toFixed(2) : turns.toFixed(1)) + ' times';
+      $('ck-c' + j).textContent = '(cos, sin) = (' + f(Math.cos(a), 2) + ', ' + f(Math.sin(a), 2) + ')';
+    });
+  }
+  function stop() { clearInterval(timer); timer = null; play.textContent = 'Play'; }
+  play.addEventListener('click', () => {
+    if (timer) return stop();
+    if (+sl.value >= +sl.max) { sl.value = 0; draw(); }
+    play.textContent = 'Pause';
+    timer = setInterval(() => { if (+sl.value >= +sl.max) return stop(); sl.value = +sl.value + 1; draw(); }, reduce ? 700 : 160);
+  });
+  $('ck-m').addEventListener('click', () => { stop(); sl.value = Math.max(0, +sl.value - 1); draw(); });
+  $('ck-p').addEventListener('click', () => { stop(); sl.value = Math.min(+sl.max, +sl.value + 1); draw(); });
+  sl.addEventListener('input', () => { stop(); draw(); });
+  draw();
+})();
+</script>
+<script>
+(function () {
+  const HD = 64, BASE = 10000, NP = 64, NPAIR = 32, X0 = 70, Y0 = 30, CW = 14, CH = 10;
+  const svg = document.getElementById('hm-svg'), out = document.getElementById('hm-readout');
+  const ns = 'http://www.w3.org/2000/svg';
+  const f = (v, d) => v.toFixed(d).replace('-', '\u2212');
+  const th = i => Math.pow(BASE, -2 * i / HD);
+  let h = '';
+  for (let i = 0; i < NPAIR; i++) for (let p = 0; p < NP; p++) {
+    const v = Math.cos(p * th(i));
+    h += '<rect x="' + (X0 + p * CW) + '" y="' + (Y0 + i * CH) + '" width="' + CW + '" height="' + CH + '" class="' + (v >= 0 ? 'hm-p' : 'hm-n') + '" fill-opacity="' + Math.abs(v).toFixed(3) + '" data-p="' + p + '" data-i="' + i + '"/>';
+  }
+  h += '<rect id="hm-sel" x="0" y="0" width="' + CW + '" height="' + CH + '" class="hm-sel" visibility="hidden"/>';
+  [0, 8, 16, 24, 31].forEach(i => { h += '<text x="' + (X0 - 8) + '" y="' + (Y0 + i * CH + 8.5) + '" class="svg-faint" font-size="11" text-anchor="end">' + i + '</text>'; });
+  [0, 16, 32, 48, 63].forEach(p => { h += '<text x="' + (X0 + p * CW + CW / 2) + '" y="' + (Y0 + NPAIR * CH + 16) + '" class="svg-faint" font-size="11" text-anchor="middle">' + p + '</text>'; });
+  h += '<text x="' + (X0 + NP * CW / 2) + '" y="' + (Y0 + NPAIR * CH + 36) + '" class="svg-soft" font-size="12.5" text-anchor="middle">position of the token</text>';
+  h += '<text x="18" y="' + (Y0 + NPAIR * CH / 2) + '" class="svg-soft" font-size="12.5" text-anchor="middle" transform="rotate(-90 18 ' + (Y0 + NPAIR * CH / 2) + ')">pair (0 = fastest)</text>';
+  const lx = X0 + NP * CW + 24;
+  h += '<rect x="' + lx + '" y="40" width="18" height="18" class="hm-p"/><text x="' + (lx + 26) + '" y="54" class="svg-soft" font-size="12.5">cos near +1</text>';
+  h += '<rect x="' + lx + '" y="70" width="18" height="18" class="hm-p" fill-opacity="0.1"/><text x="' + (lx + 26) + '" y="84" class="svg-soft" font-size="12.5">cos near 0</text>';
+  h += '<rect x="' + lx + '" y="100" width="18" height="18" class="hm-n"/><text x="' + (lx + 26) + '" y="114" class="svg-soft" font-size="12.5">cos near \u22121</text>';
+  svg.innerHTML = h;
+  const sel = document.getElementById('hm-sel');
+  function show(p, i) {
+    const t = th(i), a = p * t;
+    sel.setAttribute('x', X0 + p * CW); sel.setAttribute('y', Y0 + i * CH); sel.setAttribute('visibility', 'visible');
+    out.innerHTML = 'position ' + p + ', pair ' + i + ': speed = 10000<sup>' + (i ? '\u2212' + (2 * i) + '/64' : '0') + '</sup> = ' + (t < 0.01 ? t.toExponential(3) : t.toFixed(4)) +
+      ' rad, angle = ' + p + ' \u00d7 speed = ' + f(a, 3) + ' rad, <b>cos = ' + f(Math.cos(a), 3) + '</b>, sin = ' + f(Math.sin(a), 3);
+  }
+  svg.addEventListener('mousemove', e => { const r = e.target; if (r.dataset && r.dataset.p !== undefined) show(+r.dataset.p, +r.dataset.i); });
+  svg.addEventListener('click', e => { const r = e.target; if (r.dataset && r.dataset.p !== undefined) show(+r.dataset.p, +r.dataset.i); });
+  show(5, 0);
+})();
+</script>
+</body>
+</html>

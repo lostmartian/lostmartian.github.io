@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Decoder-only LLM architecture · Inference Engineering</title>
+<script src="../assets/theme.js?v=10"></script>
+<link rel="stylesheet" href="../assets/site.css?v=4">
+<link rel="stylesheet" href="../assets/note.css?v=2">
+<style>
+  .note pre.code { font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; line-height: 1.55; background: var(--stone); border: 1px solid var(--stone-line); border-radius: 12px; padding: 14px 18px; margin: 16px 0; overflow-x: auto; }
+  .note pre.code .out { color: var(--mint-ink); }
+  .wctl { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 4px 0 12px; font-size: 14px; color: var(--soft); }
+  .wbtn { font: inherit; font-size: 14px; padding: 5px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--ink); cursor: pointer; }
+  .wbtn:hover { background: var(--hover); }
+  .wbtn.on { background: var(--mint); border-color: var(--mint-line); color: var(--mint-ink); font-weight: 600; }
+  .mm-grid { display: grid; grid-template-columns: minmax(0, 560px) minmax(0, 1fr); gap: 22px; align-items: start; }
+  .mm-sum { font-size: 14px; color: var(--soft); margin: 0 0 6px; }
+  #mm-map .mm-n { cursor: pointer; }
+  #mm-map .mm-n:hover .mm-box, #mm-map .mm-n:hover circle { stroke-width: 2.4; }
+  #mm-map .mm-n.mm-sel .mm-box, #mm-map .mm-n.mm-sel circle { stroke: var(--ink); stroke-width: 2.4; }
+  #mm-map .mm-n:focus { outline: none; }
+  #mm-map .mm-n:focus-visible .mm-box { stroke: var(--ink); stroke-width: 3; }
+  #mm-info { border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; font-size: 15px; position: sticky; top: 16px; }
+  #mm-info .mm-h { font-weight: 600; font-size: 17px; margin-bottom: 6px; }
+  #mm-info .mm-io { font-size: 14px; }
+  #mm-info .mm-io span { display: inline-block; min-width: 62px; color: var(--faint); font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; }
+  #mm-info .mm-t { list-style: none; padding: 0; margin: 10px 0; }
+  #mm-info .mm-t li { border-top: 1px solid var(--line); padding: 7px 0; margin: 0; }
+  #mm-info .mm-t code { font-size: 12.5px; overflow-wrap: anywhere; }
+  #mm-info .mm-t span { display: block; font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 12.5px; color: var(--soft); margin-top: 3px; }
+  .pc-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px 16px; margin: 6px 0 10px; font-size: 13.5px; color: var(--soft); }
+  .pc-form label { display: flex; flex-direction: column; gap: 4px; }
+  .pc-form input[type=number] { font: inherit; font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 14px; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--ink); }
+  .pc-form .pc-chk { flex-direction: row; align-items: center; gap: 8px; }
+  .pc-form input[type=checkbox] { accent-color: var(--mint-strong); }
+  .pc-mem { font-size: 14px; color: var(--soft); }
+  .pc-warn { color: var(--peach-ink); font-size: 14px; }
+  @media (max-width: 900px) { .mm-grid { grid-template-columns: 1fr; } #mm-info { position: static; } }
+</style>
+</head>
+<body>
+<div class="page note">
+  <div class="top">
+    <span class="crumbs"><a href="../index.html">Learning Log</a><span>/</span><a href="../inference.html">Inference Engineering</a></span>
+    <button class="theme" type="button" id="theme" aria-label="Switch between light and dark mode" title="Light / dark"></button>
+  </div>
+
+  <p class="kicker">Topic 18 · The Transformer</p>
+  <h1>Decoder-only LLM architecture</h1>
+  <p class="lede">Every piece from the last eight topics, put together end to end: from token ids to logits, with the shape at every arrow, for the model you are building (GPT-2 small) and the one you will build next (Llama 3 8B), down to the names of the tensors in their files.</p>
+  <p class="meta"><span><b>24 min</b></span><span>Go deeper: <a href="https://github.com/huggingface/transformers/blob/v4.57.6/src/transformers/models/llama/modeling_llama.py" target="_blank" rel="noopener">transformers v4.57.6, modeling_llama.py</a></span><span><a href="https://github.com/huggingface/transformers/blob/v4.57.6/src/transformers/models/gpt2/modeling_gpt2.py" target="_blank" rel="noopener">transformers v4.57.6, modeling_gpt2.py</a></span><span><a href="https://github.com/karpathy/nanoGPT/blob/master/model.py" target="_blank" rel="noopener">nanoGPT model.py (GPT-2 in about 300 lines)</a></span></p>
+  <p class="meta"><span>Builds on: tokens (topic 6), embeddings (7), logits (8), attention (<a href="10-self-attention.html">10</a>, <a href="11-multi-head-attention.html">11</a>, <a href="12-causal-masking.html">12</a>), positions (<a href="13-positional-encodings.html">13</a>, <a href="14-rope.html">14</a>), norms (<a href="15-layernorm-rmsnorm.html">15</a>), the MLP (<a href="16-feed-forward-gelu-swiglu.html">16</a>) and the residual stream (<a href="17-residual-stream-transformer-block.html">17</a>).</span></p>
+
+  <div class="blk sky">
+    <span class="tag">In short</span>
+    <ul>
+      <li>A decoder-only LLM is five stages: <strong>embed</strong> the token ids, run <strong>N identical blocks</strong> on the residual stream, apply a <strong>final norm</strong>, multiply by the <strong>LM head</strong>, and read <strong>logits</strong>. GPT-2 small and Llama 3 8B share this skeleton exactly.</li>
+      <li>What differs is inside the parts: LayerNorm vs RMSNorm, a learned position table vs RoPE, GELU vs SwiGLU, every head with its own keys and values vs grouped keys and values, a tied vs separate LM head, biases vs none, and weights stored (in, out) vs (out, in).</li>
+      <li><code>config.json</code> describes the same ideas with different names (<code>n_embd</code> vs <code>hidden_size</code>). The safetensors files store one tensor per weight, and a big model is split into several files listed in <code>model.safetensors.index.json</code>.</li>
+      <li>GPT-2 small has <strong>124,439,808</strong> parameters, and Llama 3 8B has <strong>8,030,261,248</strong>. In both, the MLPs hold the largest share.</li>
+    </ul>
+  </div>
+
+  <h2><span class="no">01</span>The whole model on one page</h2>
+  <p>Here is the problem this topic solves. You now know each part on its own, but an engine has to run them in the right order, with the right shapes, reading the right tensors from a file. A single wrong arrow means wrong logits. So start with the full map.</p>
+  <p>Read it from top to bottom. A prompt of T tokens enters as T integers. Each integer picks a row of the embedding table, which gives the residual stream its starting value, one row of d numbers per token (d is the model's <strong>width</strong>: 768 for GPT-2 small, 4,096 for Llama 3 8B). The stream then goes through the same block N times. Each block reads the stream through a norm, runs attention and adds the result back, then reads it again through a second norm, runs the MLP and adds that back (topic 17). After the last block, a final norm cleans up the stream and the LM head turns every row into one score per vocabulary entry: the logits (topic 8).</p>
+  <figure class="fig">
+    <p class="fig-hint">Switch between the two models, and click any part of the diagram (including the ⊕ adds) to see what it does, its shapes and its tensors.</p>
+    <div class="wctl" id="mm-toggle"><button class="wbtn on" type="button" data-m="gpt2">GPT-2 small</button><button class="wbtn" type="button" data-m="llama">Llama 3 8B</button></div>
+    <p class="mm-sum" id="mm-sum"></p>
+    <div class="mm-grid">
+      <div><svg id="mm-map" viewBox="0 0 640 760" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="The decoder-only model from token ids to logits. Click a part to see its tensors."><defs><marker id="arrm" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="currentColor" class="svg-faint"/></marker></defs><g class="mm-n" id="mm-ids" data-id="ids" tabindex="0" role="button"><rect x="185.0" y="14.0" width="230.0" height="46.0" rx="8" class="c-cell mm-box" /><text x="300.0" y="34.0" class="svg-text mm-l1" font-size="14" text-anchor="middle" font-weight="600"></text><text x="300.0" y="51.0" class="svg-soft mm-l2" font-size="12" text-anchor="middle"></text></g><path d="M300 62 V92" class="a-line" stroke-width="1.8" marker-end="url(#arrm)" /><text id="mm-a0" x="310" y="82" class="svg-mono" font-size="12" text-anchor="start"></text><g class="mm-n" id="mm-emb" data-id="emb" tabindex="0" role="button"><rect x="185.0" y="94.0" width="230.0" height="46.0" rx="8" class="c-butter mm-box" /><text x="300.0" y="114.0" class="svg-text mm-l1" font-size="14" text-anchor="middle" font-weight="600"></text><text x="300.0" y="131.0" class="svg-soft mm-l2" font-size="12" text-anchor="middle"></text></g><g class="mm-n" id="mm-pos" data-id="pos" tabindex="0" role="button"><rect x="438.0" y="94.0" width="190.0" height="46.0" rx="8" class="c-butter mm-box" /><text x="533.0" y="114.0" class="svg-text mm-l1" font-size="14" text-anchor="middle" font-weight="600"></text><text x="533.0" y="131.0" class="svg-soft mm-l2" font-size="12" text-anchor="middle"></text></g><path id="mm-posarrow" d="M533 142 V178 H316" class="a-line" stroke-width="1.8" marker-end="url(#arrm)"/><path id="mm-roparrow" d="M533 142 V341 H419.0" class="a-line" stroke-width="1.8" stroke-dasharray="5 4" marker-end="url(#arrm)"/><path d="M300 142 V166" class="a-line" stroke-width="1.8"/><g id="mm-plus0"><circle cx="300.0" cy="178.0" r="11" class="c-mint"/><path d="M294.5 178.0 H305.5 M300.0 172.5 V183.5" class="a-line" stroke-width="2"/></g><path d="M300 190 V226" class="a-line" stroke-width="1.8" marker-end="url(#arrm)" /><text id="mm-a1" x="310" y="212" class="svg-mono" font-size="12" text-anchor="start"></text><rect x="40.0" y="222.0" width="560.0" height="382.0" rx="14" class="c-cell" fill-opacity="0" stroke-dasharray="6 5"/><text id="mm-rep" x="56" y="244" class="svg-faint" font-size="12.5" text-anchor="start"></text><path d="M300 226 V250 M300 250 H120 V387" class="l-mint" stroke-width="3" fill="none"/><g class="mm-n" id="mm-n1" data-id="n1" tabindex="0" role="button"><rect x="185.0" y="256.0" width="230.0" height="46.0" rx="8" class="c-butter mm-box" /><text x="300.0" y="276.0" class="svg-text mm-l1" font-size="14" text-anchor="middle" font-weight="600"></text><text x="300.0" y="293.0" class="svg-soft mm-l2" font-size="12" text-anchor="middle"></text></g><path d="M300 302 V316" class="a-line" stroke-width="1.8" marker-end="url(#arrm)" /><text id="mm-a2" x="424" y="312" class="svg-mono" font-size="12" text-anchor="start"></text><g class="mm-n" id="mm-attn" data-id="attn" tabindex="0" role="button"><rect x="185.0" y="318.0" width="230.0" height="46.0" rx="8" class="c-sky mm-box" /><text x="300.0" y="338.0" class="svg-text mm-l1" font-size="14" text-anchor="middle" font-weight="600"></text><text x="300.0" y="355.0" class="svg-soft mm-l2" font-size="12" text-anchor="middle"></text></g><path d="M300 364 V385" class="a-line" stroke-width="1.8" marker-end="url(#arrm)" /><text id="mm-a3" x="424" y="378" class="svg-mono" font-size="12" text-anchor="start"></text><path d="M120 398 H287" class="l-mint" stroke-width="3" fill="none"/><g class="mm-n" id="mm-add1" data-id="add1" tabindex="0" role="button"><g ><circle cx="300.0" cy="398.0" r="12" class="c-mint"/><path d="M294.0 398.0 H306.0 M300.0 392.0 V404.0" class="a-line" stroke-width="2"/></g></g><path d="M300 410 V430 M300 430 H120 V547" class="l-mint" stroke-width="3" fill="none"/><path d="M300 410 V430" class="a-line" stroke-width="1.8" marker-end="url(#arrm)" /><g class="mm-n" id="mm-n2" data-id="n2" tabindex="0" role="button"><rect x="185.0" y="434.0" width="230.0" height="46.0" rx="8" class="c-butter mm-box" /><text x="300.0" y="454.0" class="svg-text mm-l1" font-size="14" text-anchor="middle" font-weight="600"></text><text x="300.0" y="471.0" class="svg-soft mm-l2" font-size="12" text-anchor="middle"></text></g><text id="mm-a4" x="310" y="426" class="svg-mono" font-size="12" text-anchor="start"></text><path d="M300 480 V496" class="a-line" stroke-width="1.8" marker-end="url(#arrm)" /><text id="mm-a5" x="424" y="492" class="svg-mono" font-size="12" text-anchor="start"></text><g class="mm-n" id="mm-mlp" data-id="mlp" tabindex="0" role="button"><rect x="185.0" y="498.0" width="230.0" height="46.0" rx="8" class="c-peach mm-box" /><text x="300.0" y="518.0" class="svg-text mm-l1" font-size="14" text-anchor="middle" font-weight="600"></text><text x="300.0" y="535.0" class="svg-soft mm-l2" font-size="12" text-anchor="middle"></text></g><path d="M300 544 V545" class="a-line" stroke-width="1.8" marker-end="url(#arrm)" /><text id="mm-a6" x="424" y="540" class="svg-mono" font-size="12" text-anchor="start"></text><path d="M120 558 H287" class="l-mint" stroke-width="3" fill="none"/><g class="mm-n" id="mm-add2" data-id="add2" tabindex="0" role="button"><g ><circle cx="300.0" cy="558.0" r="12" class="c-mint"/><path d="M294.0 558.0 H306.0 M300.0 552.0 V564.0" class="a-line" stroke-width="2"/></g></g><text x="112.0" y="410.0" class="t-mint svg-text" font-size="12" text-anchor="end" font-weight="600" >stream</text><path d="M300 570 V622" class="a-line" stroke-width="1.8" marker-end="url(#arrm)" /><text id="mm-a7" x="310" y="600" class="svg-mono" font-size="12" text-anchor="start"></text><g class="mm-n" id="mm-fnorm" data-id="fnorm" tabindex="0" role="button"><rect x="185.0" y="624.0" width="230.0" height="46.0" rx="8" class="c-butter mm-box" /><text x="300.0" y="644.0" class="svg-text mm-l1" font-size="14" text-anchor="middle" font-weight="600"></text><text x="300.0" y="661.0" class="svg-soft mm-l2" font-size="12" text-anchor="middle"></text></g><path d="M300 670 V688" class="a-line" stroke-width="1.8" marker-end="url(#arrm)" /><text id="mm-a8" x="424" y="684" class="svg-mono" font-size="12" text-anchor="start"></text><g class="mm-n" id="mm-head" data-id="head" tabindex="0" role="button"><rect x="185.0" y="690.0" width="230.0" height="46.0" rx="8" class="c-peach mm-box" /><text x="300.0" y="710.0" class="svg-text mm-l1" font-size="14" text-anchor="middle" font-weight="600"></text><text x="300.0" y="727.0" class="svg-soft mm-l2" font-size="12" text-anchor="middle"></text></g><path d="M417.0 713 H445.0" class="a-line" stroke-width="1.8" marker-end="url(#arrm)" /><text x="449.0" y="710.0" class="svg-text" font-size="13" text-anchor="start" font-weight="600" >logits</text><text id="mm-a10" x="449.0" y="727" class="svg-mono" font-size="12" text-anchor="start"></text></svg></div>
+      <div id="mm-info" aria-live="polite"></div>
+    </div>
+    <figcaption><b>One skeleton, two sets of parts.</b> The boxes and arrows are identical for both models; only the labels, shapes and tensors change. The biggest structural difference is where positions enter: GPT-2 adds a learned position vector once, at the bottom, while Llama rotates queries and keys inside every attention layer and stores no position weights at all. <code>N</code> in a tensor name stands for the block number.</figcaption>
+  </figure>
+  <p>Only attention mixes information between tokens; every other part works on each token's row on its own. This is why, when you generate, the last row of the logits is the only one you need: it is the prediction for the next token. Hugging Face computes logits for all T rows (your golden file has <code>logits</code> of shape (4, 50257) for a 4-token prompt), but engines usually project only the rows they will sample from, because the LM head is one of the biggest matmuls in the model.</p>
+
+  <h2><span class="no">02</span>GPT-2 vs Llama, part by part</h2>
+  <p>Llama keeps GPT-2's skeleton and swaps several parts for newer versions. Every row below was checked against the two models' <code>config.json</code>, their safetensors headers and the Hugging Face code.</p>
+  <table class="tbl">
+    <tr><th>Part</th><th>GPT-2 small</th><th>Llama 3 8B</th><th>What it means for your engine</th></tr>
+    <tr><td>Norm</td><td>LayerNorm: subtract the mean, divide by the spread, then × weight + bias</td><td>RMSNorm: divide by the root mean square, then × weight; no bias</td><td>Two norm kernels; RMSNorm is the simpler one (topic 15). Both use eps = 1e-5.</td></tr>
+    <tr><td>Positions</td><td>Learned table <code>wpe</code> (1,024 × 768), added once to the embeddings</td><td>RoPE: q and k are rotated in every layer, <code>rope_theta</code> = 500,000; no weights</td><td>GPT-2 is a lookup and an add. Llama needs the rotation inside attention (topic 14).</td></tr>
+    <tr><td>MLP</td><td><code>c_fc</code> → <code>gelu_new</code> → <code>c_proj</code>, 768 → 3,072 → 768</td><td><code>down(silu(gate(x)) × up(x))</code>, 4,096 → 14,336 → 4,096</td><td>Two matrices vs three, and a different activation (topic 16).</td></tr>
+    <tr><td>Attention heads</td><td>12 query heads, each with its own key and value head</td><td>32 query heads share 8 key/value heads (groups of 4)</td><td>Llama's keys and values are 4× narrower; how to handle the sharing is covered later in the course.</td></tr>
+    <tr><td>Q, K, V weights</td><td>One fused matrix <code>c_attn</code> (768, 2304)</td><td>Three matrices: <code>q_proj</code>, <code>k_proj</code>, <code>v_proj</code></td><td>GPT-2: split columns after one matmul. Llama: three matmuls (or concatenate them yourself).</td></tr>
+    <tr><td>LM head</td><td>Tied: reuses <code>wte</code>; no <code>lm_head.weight</code> in the file</td><td>Separate <code>lm_head.weight</code> (128,256 × 4,096); <code>tie_word_embeddings: false</code></td><td>GPT-2: multiply by <code>wte</code> transposed. Llama: load one more big tensor.</td></tr>
+    <tr><td>Biases</td><td>Every matmul inside the blocks and every norm has one; the tied LM head has none</td><td>None (<code>attention_bias: false</code>, <code>mlp_bias</code> defaults to false)</td><td>Make the bias optional in your linear layer.</td></tr>
+    <tr><td>Weight storage</td><td><code>Conv1D</code>: (in, out), so <code>y = x · W + b</code></td><td><code>nn.Linear</code>: (out, in), so <code>y = x · Wᵀ</code></td><td>The single most common loading bug; see section 04.</td></tr>
+    <tr><td>File dtype</td><td>F32 (4 bytes per number)</td><td>BF16 (2 bytes per number)</td><td>Your loader must read both; compute in FP32 at first.</td></tr>
+    <tr><td>Vocabulary, context</td><td>50,257 tokens; 1,024 positions</td><td>128,256 tokens; 8,192 positions</td><td>The logits row is 2.6× longer for Llama.</td></tr>
+  </table>
+  <p>Both models use the same pre-norm block from topic 17. In Hugging Face's <code>LlamaDecoderLayer</code> the code is line for line the same pattern as GPT-2's: save the residual, norm, attention, add; save the residual, norm, MLP, add.</p>
+
+  <h2><span class="no">03</span>Reading config.json</h2>
+  <p>A model's <code>config.json</code> is the recipe your engine needs before it touches a single weight: how wide, how deep, how many heads, which activation. The two families use different names for the same ideas, partly because GPT-2's config predates Hugging Face's naming conventions. Inside the library, <code>GPT2Config</code> even maps the modern names onto the old ones (<code>hidden_size</code> → <code>n_embd</code>, <code>num_hidden_layers</code> → <code>n_layer</code>).</p>
+  <table class="tbl">
+    <tr><th>Idea</th><th>GPT-2 small</th><th>Llama 3 8B</th></tr>
+    <tr><td>Width d</td><td class="mono">n_embd: 768</td><td class="mono">hidden_size: 4096</td></tr>
+    <tr><td>Number of blocks N</td><td class="mono">n_layer: 12</td><td class="mono">num_hidden_layers: 32</td></tr>
+    <tr><td>Query heads</td><td class="mono">n_head: 12</td><td class="mono">num_attention_heads: 32</td></tr>
+    <tr><td>Key/value heads</td><td>not present: equal to <code>n_head</code></td><td class="mono">num_key_value_heads: 8</td></tr>
+    <tr><td>Head size</td><td>not present: 768 / 12 = 64</td><td>not present: 4096 / 32 = 128 (some newer configs state <code>head_dim</code>)</td></tr>
+    <tr><td>MLP width</td><td><code>n_inner</code> not present, so 4 × 768 = 3,072</td><td class="mono">intermediate_size: 14336</td></tr>
+    <tr><td>Activation</td><td class="mono">activation_function: "gelu_new"</td><td class="mono">hidden_act: "silu"</td></tr>
+    <tr><td>Context length</td><td class="mono">n_positions: 1024</td><td class="mono">max_position_embeddings: 8192</td></tr>
+    <tr><td>Positions</td><td>implied (learned table <code>wpe</code>)</td><td class="mono">rope_theta: 500000.0, rope_scaling: null</td></tr>
+    <tr><td>Norm epsilon</td><td class="mono">layer_norm_epsilon: 1e-05</td><td class="mono">rms_norm_eps: 1e-05</td></tr>
+    <tr><td>Vocabulary</td><td class="mono">vocab_size: 50257</td><td class="mono">vocab_size: 128256</td></tr>
+    <tr><td>Tied LM head</td><td>not present: the library default, true</td><td class="mono">tie_word_embeddings: false</td></tr>
+    <tr><td>Special tokens</td><td class="mono">bos_token_id = eos_token_id = 50256</td><td class="mono">bos_token_id: 128000, eos_token_id: 128001</td></tr>
+    <tr><td>Training only (ignore)</td><td class="mono">attn_pdrop, embd_pdrop, resid_pdrop, summary_*</td><td class="mono">attention_dropout, initializer_range, pretraining_tp</td></tr>
+  </table>
+  <ul>
+    <li><strong>Missing fields have defaults, and the defaults matter.</strong> GPT-2's file doesn't say its MLP is 3,072 wide or that its head is tied; the library fills those in. Your engine has to apply the same defaults, so write them down in one place.</li>
+    <li><strong>Derived numbers are not stored.</strong> Head size is width divided by heads. Compute it, and check that the division is exact.</li>
+    <li><strong>The dropout fields do nothing at inference.</strong> Dropout is switched off in eval mode, which is why your golden <code>hidden.0</code> is simply <code>wte + wpe</code>.</li>
+  </ul>
+
+  <h2><span class="no">04</span>The weight files</h2>
+  <p>A <code>.safetensors</code> file is a small JSON header followed by raw numbers. The header lists every tensor's name, dtype, shape and byte range, which is how you read the shapes below without loading the weights. GPT-2 small's file has 160 entries, 13 per block plus 4 others:</p>
+<pre class="code out">wte.weight              F32  [50257, 768]
+wpe.weight              F32  [1024, 768]
+h.0.ln_1.weight         F32  [768]            h.0.ln_1.bias        F32  [768]
+h.0.attn.c_attn.weight  F32  [768, 2304]      h.0.attn.c_attn.bias F32  [2304]
+h.0.attn.c_proj.weight  F32  [768, 768]       h.0.attn.c_proj.bias F32  [768]
+h.0.attn.bias           F32  [1, 1, 1024, 1024]          <span class="cm"># the causal mask, not a weight</span>
+h.0.ln_2.weight         F32  [768]            h.0.ln_2.bias        F32  [768]
+h.0.mlp.c_fc.weight     F32  [768, 3072]      h.0.mlp.c_fc.bias    F32  [3072]
+h.0.mlp.c_proj.weight   F32  [3072, 768]      h.0.mlp.c_proj.bias  F32  [768]
+<span class="cm">... the same 13 for h.1 to h.11 ...</span>
+ln_f.weight             F32  [768]            ln_f.bias            F32  [768]</pre>
+  <p>Llama 3 8B has 291 entries, 9 per layer plus 3 others, all BF16 and none with a bias:</p>
+<pre class="code out">model.embed_tokens.weight                       BF16 [128256, 4096]
+model.layers.0.input_layernorm.weight           BF16 [4096]
+model.layers.0.self_attn.q_proj.weight          BF16 [4096, 4096]
+model.layers.0.self_attn.k_proj.weight          BF16 [1024, 4096]
+model.layers.0.self_attn.v_proj.weight          BF16 [1024, 4096]
+model.layers.0.self_attn.o_proj.weight          BF16 [4096, 4096]
+model.layers.0.post_attention_layernorm.weight  BF16 [4096]
+model.layers.0.mlp.gate_proj.weight             BF16 [14336, 4096]
+model.layers.0.mlp.up_proj.weight               BF16 [14336, 4096]
+model.layers.0.mlp.down_proj.weight             BF16 [4096, 14336]
+<span class="cm">... the same 9 for layers 1 to 31 ...</span>
+model.norm.weight                               BF16 [4096]
+lm_head.weight                                  BF16 [128256, 4096]</pre>
+  <h3>(in, out) or (out, in)</h3>
+  <p>Look at the shapes of matching matrices. GPT-2's MLP input matrix is (768, 3072), while Llama's is (14336, 4096): GPT-2 puts the input size first and Llama puts the output size first. This comes from the layer classes. GPT-2 uses an old class called <code>Conv1D</code> which, despite the name, is a plain matmul that stores its weight as (in, out) and computes <code>x · W + b</code>. Llama uses PyTorch's <code>nn.Linear</code>, which stores (out, in) and computes <code>x · Wᵀ</code>.</p>
+  <figure class="fig">
+    <svg viewBox="0 0 1100 400" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Left: GPT-2 stores c_attn as (768, 2304), in by out, so y = x times W. Its 2304 columns are q, k and v, 768 each. Right: Llama stores q_proj as (4096, 4096) and k_proj as (1024, 4096), out by in, so y = x times W transposed."><defs><marker id="arrl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="currentColor" class="svg-faint"/></marker></defs><text x="270.0" y="30.0" class="svg-text" font-size="16" text-anchor="middle" font-weight="600" >GPT-2 (Conv1D): stored (in, out)</text><text x="270.0" y="52.0" class="svg-mono" font-size="14" text-anchor="middle" font-weight="400" >y = x · W + b</text><rect x="14.0" y="96.0" width="62.0" height="40.0" rx="4" class="c-cell" /><text x="45.0" y="121.0" class="svg-mono" font-size="13" text-anchor="middle" font-weight="400" >x</text><text x="45.0" y="154.0" class="svg-mono" font-size="12" text-anchor="middle" font-weight="400" >(T, 768)</text><text x="88.0" y="122.0" class="svg-text" font-size="22" text-anchor="middle" font-weight="400" >·</text><rect x="112.0" y="96.0" width="108.0" height="81.0" rx="2" class="c-sky" /><text x="166.0" y="134.0" class="svg-mono" font-size="15" text-anchor="middle" font-weight="600" >q</text><text x="166.0" y="152.0" class="svg-soft" font-size="12" text-anchor="middle" font-weight="400" >cols 0–767</text><rect x="220.0" y="96.0" width="108.0" height="81.0" rx="2" class="c-mint" /><text x="274.0" y="134.0" class="svg-mono" font-size="15" text-anchor="middle" font-weight="600" >k</text><text x="274.0" y="152.0" class="svg-soft" font-size="12" text-anchor="middle" font-weight="400" >cols 768–1535</text><rect x="328.0" y="96.0" width="108.0" height="81.0" rx="2" class="c-butter" /><text x="382.0" y="134.0" class="svg-mono" font-size="15" text-anchor="middle" font-weight="600" >v</text><text x="382.0" y="152.0" class="svg-soft" font-size="12" text-anchor="middle" font-weight="400" >cols 1536–2303</text><text x="274.0" y="200.0" class="svg-mono" font-size="12.5" text-anchor="middle" font-weight="400" >c_attn.weight  (768, 2304)</text><text x="104.0" y="140.0" class="svg-faint" font-size="12" text-anchor="end" font-weight="400" >768</text><text x="274.0" y="88.0" class="svg-faint" font-size="12" text-anchor="middle" font-weight="400" >2304 = 3 × 768</text><path d="M442 116 H466" class="a-line" stroke-width="1.8" marker-end="url(#arrl)" /><rect x="470.0" y="96.0" width="50.0" height="40.0" rx="4" class="c-cell" /><text x="495.0" y="154.0" class="svg-mono" font-size="12" text-anchor="middle" font-weight="400" >(T, 2304)</text><text x="270.0" y="270.0" class="svg-soft" font-size="13" text-anchor="middle" font-weight="400" >Row i of W holds what input number i sends</text><text x="270.0" y="290.0" class="svg-soft" font-size="13" text-anchor="middle" font-weight="400" >to every output, so the matrix is used as stored.</text><text x="270.0" y="320.0" class="svg-text" font-size="13.5" text-anchor="middle" font-weight="600" >Splitting q, k, v means cutting columns.</text><text x="270.0" y="342.0" class="svg-soft" font-size="12.5" text-anchor="middle" font-weight="400" >Also stored (in, out): attn.c_proj (768, 768),</text><text x="270.0" y="360.0" class="svg-soft" font-size="12.5" text-anchor="middle" font-weight="400" >mlp.c_fc (768, 3072), mlp.c_proj (3072, 768).</text><line x1="550" y1="20" x2="550" y2="380" class="a-grid" stroke-width="1.5"/><text x="825.0" y="30.0" class="svg-text" font-size="16" text-anchor="middle" font-weight="600" >Llama (nn.Linear): stored (out, in)</text><text x="825.0" y="52.0" class="svg-mono" font-size="14" text-anchor="middle" font-weight="400" >y = x · Wᵀ</text><rect x="600.0" y="96.0" width="90.0" height="40.0" rx="4" class="c-cell" /><text x="645.0" y="121.0" class="svg-mono" font-size="13" text-anchor="middle" font-weight="400" >x</text><text x="645.0" y="154.0" class="svg-mono" font-size="12" text-anchor="middle" font-weight="400" >(T, 4096)</text><rect x="730.0" y="96.0" width="110.0" height="110.0" rx="2" class="c-sky" /><text x="785.0" y="148.0" class="svg-mono" font-size="13" text-anchor="middle" font-weight="600" >q_proj</text><text x="785.0" y="166.0" class="svg-mono" font-size="12" text-anchor="middle" font-weight="400" >(4096, 4096)</text><rect x="860.0" y="96.0" width="160.0" height="28.0" rx="2" class="c-mint" /><text x="940.0" y="115.0" class="svg-mono" font-size="12" text-anchor="middle" font-weight="400" >k_proj (1024, 4096)</text><rect x="860.0" y="136.0" width="160.0" height="28.0" rx="2" class="c-butter" /><text x="940.0" y="155.0" class="svg-mono" font-size="12" text-anchor="middle" font-weight="400" >v_proj (1024, 4096)</text><text x="785.0" y="226.0" class="svg-faint" font-size="12" text-anchor="middle" font-weight="400" >rows = outputs</text><text x="940.0" y="186.0" class="svg-faint" font-size="12" text-anchor="middle" font-weight="400" >8 kv heads × 128</text><text x="825.0" y="270.0" class="svg-soft" font-size="13" text-anchor="middle" font-weight="400" >Row j of W holds the weights of output j,</text><text x="825.0" y="290.0" class="svg-soft" font-size="13" text-anchor="middle" font-weight="400" >so the multiply uses the transpose.</text><text x="825.0" y="320.0" class="svg-text" font-size="13.5" text-anchor="middle" font-weight="600" >Three separate tensors; nothing to split.</text><text x="825.0" y="342.0" class="svg-soft" font-size="12.5" text-anchor="middle" font-weight="400" >Same layout: o_proj (4096, 4096), gate_proj and up_proj</text><text x="825.0" y="360.0" class="svg-soft" font-size="12.5" text-anchor="middle" font-weight="400" >(14336, 4096), down_proj (4096, 14336), lm_head (128256, 4096).</text></svg>
+    <figcaption><b>Same maths, opposite storage.</b> With GPT-2, use the matrix as stored; with Llama, use its transpose (or write a matmul that reads it transposed, which costs nothing extra). For a square matrix like <code>c_proj</code> (768, 768), the wrong choice raises no shape error at all, so only the golden file will catch it.</figcaption>
+  </figure>
+  <div class="blk sage">
+    <span class="tag">In your engine</span>
+    <ul>
+      <li>GPT-2's keys have no <code>transformer.</code> prefix in this file (<code>h.0.ln_1.weight</code>, not <code>transformer.h.0.ln_1.weight</code>). Hugging Face adds the prefix when it loads; your loader should accept the names exactly as the header lists them.</li>
+      <li>Skip the 12 <code>h.N.attn.bias</code> mask tensors. They take 50,331,648 bytes, about 9% of your 548 MB file. Filter on the exact name ending <code>.attn.bias</code>: a plain "ends with <code>attn.bias</code>" test also matches <code>c_attn.bias</code>, which is a real weight. (This exact mistake made a quick count of GPT-2 medium come out 73,728 parameters short while writing this note.)</li>
+      <li>To split <code>c_attn</code>'s output of width 2,304 into q, k and v, cut columns 0 to 767, 768 to 1,535 and 1,536 to 2,303, then cut each into 12 heads of 64 consecutive columns.</li>
+      <li>There is no <code>lm_head.weight</code>: the logits are the final stream times <code>wte</code> transposed. Check them against <code>p0.logits</code> (4, 50257).</li>
+    </ul>
+  </div>
+  <h3>Why big models come in several files</h3>
+  <p>Llama 3 8B's 16 GB of weights are split into four files, called <strong>shards</strong>. A small index file, <code>model.safetensors.index.json</code>, records the total size (16,060,522,496 bytes) and a <code>weight_map</code> from every tensor name to the file that holds it, such as <code>"model.layers.0.mlp.down_proj.weight": "model-00001-of-00004.safetensors"</code>. Hugging Face's <code>save_pretrained</code> starts a new file every 5 GB by default, which keeps each download and each file manageable and lets loaders open the files in parallel.</p>
+  <figure class="fig">
+    <svg viewBox="0 0 1100 330" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Llama 3 8B in four files: file 1 has the embedding and layers 0 to 8 (4.98 GB); file 2 layers 9 to 20, part of 20 (5.00 GB); file 3 the rest of layer 20 to part of 31 (4.92 GB); file 4 the rest of layer 31, the final norm and the LM head (1.17 GB)."><text x="20.0" y="50.0" class="svg-mono" font-size="12.5" text-anchor="start" font-weight="400" >model-00001-of-00004.safetensors</text><text x="20.0" y="68.0" class="svg-soft" font-size="12.5" text-anchor="start" font-weight="400" >4.98 GB · 82 tensors</text><rect x="300.0" y="30.0" width="161.8" height="44.0" rx="4" class="c-butter" /><text x="380.9" y="57.0" class="svg-text" font-size="12.5" text-anchor="middle" font-weight="400" >embed_tokens</text><rect x="461.8" y="30.0" width="604.6" height="44.0" rx="4" class="c-sky" /><text x="764.1" y="57.0" class="svg-text" font-size="12.5" text-anchor="middle" font-weight="400" >layers 0 – 8</text><text x="20.0" y="112.0" class="svg-mono" font-size="12.5" text-anchor="start" font-weight="400" >model-00002-of-00004.safetensors</text><text x="20.0" y="130.0" class="svg-soft" font-size="12.5" text-anchor="start" font-weight="400" >5.00 GB · 104 tensors</text><rect x="300.0" y="92.0" width="770.0" height="44.0" rx="4" class="c-sky" /><text x="685.0" y="119.0" class="svg-text" font-size="12.5" text-anchor="middle" font-weight="400" >layers 9 – 19, and part of 20</text><text x="20.0" y="174.0" class="svg-mono" font-size="12.5" text-anchor="start" font-weight="400" >model-00003-of-00004.safetensors</text><text x="20.0" y="192.0" class="svg-soft" font-size="12.5" text-anchor="start" font-weight="400" >4.92 GB · 100 tensors</text><rect x="300.0" y="154.0" width="757.0" height="44.0" rx="4" class="c-sky" /><text x="678.5" y="181.0" class="svg-text" font-size="12.5" text-anchor="middle" font-weight="400" >rest of 20, layers 21 – 30, and part of 31</text><text x="20.0" y="236.0" class="svg-mono" font-size="12.5" text-anchor="start" font-weight="400" >model-00004-of-00004.safetensors</text><text x="20.0" y="254.0" class="svg-soft" font-size="12.5" text-anchor="start" font-weight="400" >1.17 GB · 5 tensors</text><rect x="300.0" y="216.0" width="18.1" height="44.0" rx="4" class="c-sky" /><rect x="318.1" y="216.0" width="161.8" height="44.0" rx="4" class="c-mint" /><text x="399.0" y="243.0" class="svg-text" font-size="12.5" text-anchor="middle" font-weight="400" >lm_head + norm</text><text x="300.0" y="286.0" class="svg-soft" font-size="13" text-anchor="start" font-weight="400" >Bars to scale; files are cut at about 5 GB (save_pretrained's default max_shard_size).</text><text x="300.0" y="308.0" class="svg-soft" font-size="13" text-anchor="start" font-weight="400" >Layers 20 and 31 are each split across two files, so a loader must follow the weight_map, not guess.</text></svg>
+    <figcaption><b>Shards follow size, not structure.</b> File 1 holds the embedding and layers 0 to 8. Layer 20's <code>gate_proj</code> and attention weights are in file 2 while the rest of layer 20 is in file 3, and layer 31 is likewise split between files 3 and 4. File 4 is mostly the 1.05 GB LM head.</figcaption>
+  </figure>
+
+  <h2><span class="no">05</span>Counting every parameter</h2>
+  <p>Counting parameters by hand is the best check that you understand a model, and the count tells you its memory: parameters × bytes per number. Here is GPT-2 small, piece by piece:</p>
+  <table class="tbl"><tr><th>Piece</th><th>Arithmetic</th><th class="num">Parameters</th><th class="num">Share</th></tr><tr><td>Token embedding <code>wte</code></td><td class="mono">50,257 × 768</td><td class="num">38,597,376</td><td class="num">31.0%</td></tr><tr><td>Position embedding <code>wpe</code></td><td class="mono">1,024 × 768</td><td class="num">786,432</td><td class="num">0.6%</td></tr><tr><td>Attention, 12 blocks</td><td class="mono">12 × (768 × 2,304 + 2,304 + 768 × 768 + 768)</td><td class="num">28,348,416</td><td class="num">22.8%</td></tr><tr><td>MLP, 12 blocks</td><td class="mono">12 × (768 × 3,072 + 3,072 + 3,072 × 768 + 768)</td><td class="num">56,669,184</td><td class="num">45.5%</td></tr><tr><td>Norms: <code>ln_1</code>, <code>ln_2</code> × 12, plus <code>ln_f</code></td><td class="mono">25 × (768 + 768)</td><td class="num">38,400</td><td class="num">&lt;0.1%</td></tr><tr><td>LM head</td><td class="mono">tied to <code>wte</code></td><td class="num">0</td><td class="num">0.0%</td></tr><tr class="total"><td>Total</td><td></td><td class="num">124,439,808</td><td></td></tr></table>
+  <p>The file holds 137,022,720 numbers because it also stores the 12 mask buffers (12 × 1,048,576). Subtract them and you get the 124,439,808 parameters above, which take 497,759,232 bytes (about 498 MB) in F32.</p>
+  <p>Llama 3 8B follows the same recipe with different parts. Per layer, attention is 4,096 × 4,096 × 2 (q and o) + 1,024 × 4,096 × 2 (k and v) = 41,943,040, and the MLP is 3 × 14,336 × 4,096 = 176,160,768. Times 32 layers, plus an embedding and a separate LM head of 525,336,576 each and 65 norm vectors of 4,096, that gives <strong>8,030,261,248</strong>, exactly the sum of the shapes in the four headers.</p>
+  <figure class="fig">
+    <svg viewBox="0 0 1100 220" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Share of parameters. GPT-2 small: token embedding 31.0%, positions 0.6%, attention 22.8%, MLP 45.5%. Llama 3 8B: embedding 6.5%, attention 16.7%, MLP 70.2%, LM head 6.5%."><text x="20.0" y="38.0" class="svg-text" font-size="15" text-anchor="start" font-weight="600" >GPT-2 small</text><text x="20.0" y="58.0" class="svg-soft" font-size="12.5" text-anchor="start" font-weight="400" >124.4 M parameters</text><rect x="170.0" y="14.0" width="279.2" height="52.0" rx="3" class="c-butter" /><text x="309.6" y="36.0" class="svg-text" font-size="13" text-anchor="middle" font-weight="600" >token embedding</text><text x="309.6" y="54.0" class="svg-soft" font-size="12.5" text-anchor="middle" font-weight="400" >31.0%</text><rect x="449.2" y="14.0" width="5.7" height="52.0" rx="3" class="c-butter" /><rect x="454.8" y="14.0" width="205.0" height="52.0" rx="3" class="c-sky" /><text x="557.4" y="36.0" class="svg-text" font-size="13" text-anchor="middle" font-weight="600" >attention</text><text x="557.4" y="54.0" class="svg-soft" font-size="12.5" text-anchor="middle" font-weight="400" >22.8%</text><rect x="659.9" y="14.0" width="409.9" height="52.0" rx="3" class="c-peach" /><text x="864.8" y="36.0" class="svg-text" font-size="13" text-anchor="middle" font-weight="600" >MLP</text><text x="864.8" y="54.0" class="svg-soft" font-size="12.5" text-anchor="middle" font-weight="400" >45.5%</text><rect x="1069.7" y="14.0" width="0.8" height="52.0" rx="3" class="c-cell" /><text x="453.2" y="86.0" class="svg-faint" font-size="12" text-anchor="start" font-weight="400" >positions 0.6%, norms 0.03%, LM head 0 (tied)</text><text x="20.0" y="148.0" class="svg-text" font-size="15" text-anchor="start" font-weight="600" >Llama 3 8B</text><text x="20.0" y="168.0" class="svg-soft" font-size="12.5" text-anchor="start" font-weight="400" >8.03 B parameters</text><rect x="170.0" y="124.0" width="58.9" height="52.0" rx="3" class="c-butter" /><text x="199.4" y="155.0" class="svg-soft" font-size="12.5" text-anchor="middle" font-weight="400" >6.5%</text><rect x="228.9" y="124.0" width="150.4" height="52.0" rx="3" class="c-sky" /><text x="304.1" y="146.0" class="svg-text" font-size="13" text-anchor="middle" font-weight="600" >attention</text><text x="304.1" y="164.0" class="svg-soft" font-size="12.5" text-anchor="middle" font-weight="400" >16.7%</text><rect x="379.3" y="124.0" width="631.8" height="52.0" rx="3" class="c-peach" /><text x="695.2" y="146.0" class="svg-text" font-size="13" text-anchor="middle" font-weight="600" >MLP</text><text x="695.2" y="164.0" class="svg-soft" font-size="12.5" text-anchor="middle" font-weight="400" >70.2%</text><rect x="1011.1" y="124.0" width="0.8" height="52.0" rx="3" class="c-cell" /><rect x="1011.1" y="124.0" width="58.9" height="52.0" rx="3" class="c-mint" /><text x="1040.6" y="155.0" class="svg-soft" font-size="12.5" text-anchor="middle" font-weight="400" >6.5%</text><text x="170.0" y="196.0" class="svg-faint" font-size="12" text-anchor="start" font-weight="400" >left: token embedding, right: LM head (6.5% each)</text><text x="1070.0" y="196.0" class="svg-faint" font-size="12" text-anchor="end" font-weight="400" >norms 0.0033%, no position weights</text></svg>
+    <figcaption><b>Where the parameters live.</b> In a small model the embedding table is a third of everything. In a large one the MLPs dominate: 70% of Llama 3 8B. Grouped key/value heads also make Llama's attention a smaller share than GPT-2's.</figcaption>
+  </figure>
+  <p>The calculator below uses the same formulas. Pick a preset or change any field, and the breakdown updates. The four presets reproduce the exact counts from the real safetensors headers.</p>
+  <figure class="fig">
+    <p class="fig-hint">Choose a preset, then edit any number or tick box to see how the total moves (for example, untie GPT-2's LM head, or give Llama 32 key/value heads).</p>
+    <div class="wctl" id="pc-presets"><span>Presets:</span></div><div id="pc-form" class="pc-form"><label>vocab_size  V<input type="number" id="pc-V" min="0" step="1"></label><label>hidden size  d<input type="number" id="pc-d" min="0" step="1"></label><label>layers  N<input type="number" id="pc-N" min="0" step="1"></label><label>MLP width  d_ff<input type="number" id="pc-ff" min="0" step="1"></label><label>query heads  H<input type="number" id="pc-H" min="0" step="1"></label><label>key/value heads<input type="number" id="pc-KV" min="0" step="1"></label><label>max positions  P<input type="number" id="pc-P" min="0" step="1"></label><label class="pc-chk"><input type="checkbox" id="pc-learned_pos">learned position table</label><label class="pc-chk"><input type="checkbox" id="pc-norm_bias">norms have a bias (LayerNorm)</label><label class="pc-chk"><input type="checkbox" id="pc-lin_bias">matmuls have biases</label><label class="pc-chk"><input type="checkbox" id="pc-gated">gated MLP (3 matrices)</label><label class="pc-chk"><input type="checkbox" id="pc-tied">LM head tied to embedding</label></div><div id="pc-out"></div>
+    <figcaption><b>A model is mostly V × d plus N × (attention + MLP).</b> Bytes are parameters × 4 for FP32 or × 2 for BF16, the weights alone, before any cache or activations.</figcaption>
+  </figure>
+
+  <h2><span class="no">06</span>What your engine must implement</h2>
+  <p>Here is the whole forward pass as a checklist. The first column is milestone 2 (GPT-2 small, matching your golden file); the second is the later Llama step. Most items are shared, which is the point of this topic: once GPT-2 works, Llama is a set of part swaps.</p>
+  <table class="tbl">
+    <tr><th>Step</th><th>GPT-2 small</th><th>Llama 3 8B</th></tr>
+    <tr><td>Read config</td><td>Apply defaults: <code>n_inner</code> = 4 × <code>n_embd</code>, tied head</td><td>Read <code>num_key_value_heads</code>, <code>rope_theta</code>, <code>tie_word_embeddings</code></td></tr>
+    <tr><td>Load weights</td><td>One F32 file; skip <code>.attn.bias</code></td><td>Four BF16 files via <code>weight_map</code></td></tr>
+    <tr><td>Embed</td><td><code>wte[ids] + wpe[0..T−1]</code> → check <code>hidden.0</code></td><td><code>embed_tokens[ids]</code> only</td></tr>
+    <tr><td>Norm</td><td>LayerNorm with weight and bias</td><td>RMSNorm with weight only</td></tr>
+    <tr><td>Q, K, V</td><td>One matmul with <code>c_attn</code> (as stored), split columns</td><td>Three matmuls with transposed weights; k and v are 1,024 wide</td></tr>
+    <tr><td>Positions in attention</td><td>none</td><td>Rotate q and k (RoPE) with Hugging Face's pairing: dimension i with i + 64</td></tr>
+    <tr><td>Attention</td><td>12 heads, scale 1/8, causal mask</td><td>32 query heads, 8 key/value heads, scale 1/√128, causal mask</td></tr>
+    <tr><td>Output projection, residual add</td><td><code>c_proj</code> + bias, then add</td><td><code>o_proj</code>, then add</td></tr>
+    <tr><td>MLP</td><td><code>gelu_new(x · c_fc + b) · c_proj + b</code></td><td><code>(silu(x · gateᵀ) × (x · upᵀ)) · downᵀ</code></td></tr>
+    <tr><td>Repeat</td><td>12 blocks → check <code>hidden.1</code> … <code>hidden.11</code></td><td>32 layers</td></tr>
+    <tr><td>Final norm, LM head</td><td><code>ln_f</code> → check <code>hidden.12</code>; logits = x · <code>wte</code>ᵀ → check <code>logits</code></td><td><code>norm</code>; logits = x · <code>lm_head</code>ᵀ</td></tr>
+  </table>
+  <div class="blk sage">
+    <span class="tag">In your engine</span>
+    <ul>
+      <li>Write the block once with the parts behind small switches (norm type, fused or separate q/k/v, MLP type, bias or not, position type, weight layout). Then GPT-2 and Llama are two configurations of one code path, and your GPT-2 golden tests keep protecting the shared parts when you add Llama.</li>
+      <li>The RoPE pairing is a classic Llama bug. Hugging Face's conversion script permutes the rows of <code>q_proj</code> and <code>k_proj</code> so that its <code>rotate_half</code> function pairs dimension i with dimension i + 64 within each 128-wide head. With these weights, pairing neighbours (0 with 1, 2 with 3) gives wrong output with no error.</li>
+      <li>An 8B model in BF16 needs about 16 GB just for weights, more than many laptops can spare. Plan to test the Llama path on a small model with the same architecture first, such as Llama 3.2 1B (about 2.5 GB in BF16).</li>
+    </ul>
+  </div>
+
+  <h2><span class="no">07</span>The engineer's view</h2>
+  <ul>
+    <li><strong>Memory is parameters × bytes.</strong> GPT-2 small: 498 MB in F32. Llama 3 8B: 16.06 GB in BF16, which is why it fits on one 80 GB GPU with room left for the cache of past keys and values, and why quantization (covered later) matters on smaller cards.</li>
+    <li><strong>Compute follows the matrices.</strong> A forward pass does about 2 FLOPs per weight per token (topic 1). The LM head counts too: for GPT-2 it is 38.6 million multiply-adds per token, more than five whole blocks (7.1 million weights each). Computing logits only for the last position saves that work for every other position in the prompt.</li>
+    <li><strong>The config decides the kernels.</strong> Norm type, activation, head counts and head size pick which kernels the engine runs, and head size in particular must be one the attention kernel supports (64 and 128 are both standard).</li>
+    <li><strong>Loading is part of serving.</strong> Reading 16 GB of shards at startup takes time, so engines typically memory-map the files and read tensors straight out of them, and when a model is split across GPUs each GPU can load just its own slice. The <code>weight_map</code> is what makes that possible without opening every file.</li>
+  </ul>
+
+  <h2><span class="no">08</span>Checklist</h2>
+  <div class="pair">
+    <div class="blk mint">
+      <span class="tag">Do this</span>
+      <ul>
+        <li>Draw the five stages with shapes for any new model before writing code: embed, N blocks, final norm, LM head, logits.</li>
+        <li>Read <code>config.json</code> field by field and write down every default you rely on.</li>
+        <li>List the tensors from the safetensors header and check your parameter count against the sum of their shapes.</li>
+        <li>Know each family's storage layout: (in, out) for GPT-2's <code>Conv1D</code>, (out, in) for <code>nn.Linear</code>.</li>
+        <li>Load sharded models through <code>weight_map</code>, never by assuming which layers are in which file.</li>
+      </ul>
+    </div>
+    <div class="blk peach">
+      <span class="tag">Common mistakes</span>
+      <ul>
+        <li>Forgetting to transpose (or transposing twice); square matrices hide it.</li>
+        <li>Looking for <code>lm_head.weight</code> in GPT-2, or tying Llama 3 8B's head to its embedding.</li>
+        <li>Loading <code>h.N.attn.bias</code> as a weight, or filtering it out with a test that also drops <code>c_attn.bias</code>.</li>
+        <li>Pairing RoPE dimensions as neighbours with Hugging Face weights, which expect i with i + 64.</li>
+        <li>Adding biases to Llama, or forgetting them in GPT-2.</li>
+      </ul>
+    </div>
+  </div>
+  <div class="blk sky">
+    <span class="tag">Say it in an interview</span>
+    <ul>
+      <li>"A decoder-only LLM is embed, N pre-norm blocks of attention and MLP on a residual stream, a final norm and an LM head. GPT-2 and Llama share that skeleton; Llama swaps in RMSNorm, RoPE, SwiGLU, grouped key/value heads, no biases and an untied head."</li>
+      <li>"Llama 3 8B is 8.03 billion parameters, about 16 GB in BF16, and 70% of it is MLP. The embedding and LM head are 525 million each."</li>
+      <li>"When I bring up a new model I start from config.json and the safetensors headers: the shapes tell me the layout, and the parameter count must match the sum of the shapes before I trust the loader."</li>
+    </ul>
+  </div>
+
+  <div class="next">
+    <a href="17-residual-stream-transformer-block.html">← Previous<b>17 · Residual stream and the Transformer block</b></a>
+    <a href="19-mixture-of-experts.html" style="text-align:right">Next<b>19 · Mixture of Experts (MoE) architecture</b></a>
+  </div>
+</div>
+<script src="../assets/site.js?v=1"></script>
+<script>
+(function () {
+  const M = {"gpt2": {"title": "GPT-2 small", "total": "124,439,808 parameters, 160 tensors, F32 (≈ 498 MB)", "arrows": {"a0": "(T,)", "a1": "(T, 768)", "a2": "(T, 768)", "a3": "(T, 768)", "a4": "(T, 768)", "a5": "(T, 768)", "a6": "(T, 768)", "a7": "(T, 768)", "a8": "(T, 768)", "a10": "(T, 50257)"}, "rep": "× 12 blocks  (h.0 … h.11)", "labels": {"ids": ["Token ids", "0 … 50,256"], "emb": ["Token embedding", "wte"], "pos": ["Position embedding", "wpe, added once"], "n1": ["ln_1", "LayerNorm"], "attn": ["Attention", "12 heads × 64"], "n2": ["ln_2", "LayerNorm"], "mlp": ["MLP", "768 → 3,072 → 768, GELU"], "fnorm": ["ln_f", "LayerNorm"], "head": ["LM head", "tied: reuses wte"]}, "parts": {"ids": {"d": "The tokenizer (topic 6) turns text into integers between 0 and 50,256. There are no weights here; the ids only choose rows.", "io": "text → (T,) integers", "t": []}, "emb": {"d": "Row number <i>id</i> of <code>wte</code> is the starting vector for that token (topic 7). Looking up T rows gives a (T, 768) array.", "io": "(T,) → (T, 768)", "t": [["wte.weight", "(50257, 768)", "F32", 38597376]]}, "pos": {"d": "Row <i>t</i> of <code>wpe</code> is added to the token at position t, once, before the first block (topic 13). There are only 1,024 rows, so GPT-2 cannot see more than 1,024 tokens.", "io": "(T, 768) + (T, 768) → (T, 768)", "t": [["wpe.weight", "(1024, 768)", "F32", 786432]]}, "n1": {"d": "LayerNorm with a weight and a bias (topic 15). It normalises a copy of the stream for attention; the stream itself is untouched (topic 17).", "io": "(T, 768) → (T, 768)", "t": [["h.N.ln_1.weight", "(768)", "F32", 768], ["h.N.ln_1.bias", "(768)", "F32", 768]], "x": 12}, "attn": {"d": "One matmul makes queries, keys and values side by side (2,304 = 3 × 768), they are split into 12 heads of 64, causal attention runs per head (topics 10 to 12), heads are merged, and <code>c_proj</code> projects back. Every head has its own keys and values. Weights are stored (in, out). <code>h.N.attn.bias</code> in the file is the causal mask, not a weight.", "io": "(T, 768) → (T, 2304) → 12 × (T, 64) → (T, 768)", "t": [["h.N.attn.c_attn.weight", "(768, 2304)", "F32", 1769472], ["h.N.attn.c_attn.bias", "(2304)", "F32", 2304], ["h.N.attn.c_proj.weight", "(768, 768)", "F32", 589824], ["h.N.attn.c_proj.bias", "(768)", "F32", 768]], "x": 12}, "add1": {"d": "The residual add: the stream plus attention's output (topic 17). No weights.", "io": "(T, 768) + (T, 768) → (T, 768)", "t": []}, "n2": {"d": "A second LayerNorm, reading the stream after attention's write.", "io": "(T, 768) → (T, 768)", "t": [["h.N.ln_2.weight", "(768)", "F32", 768], ["h.N.ln_2.bias", "(768)", "F32", 768]], "x": 12}, "mlp": {"d": "Widen each token to 3,072 numbers, apply <code>gelu_new</code> (the tanh form of GELU), narrow back to 768 (topic 16). Weights are stored (in, out).", "io": "(T, 768) → (T, 3072) → (T, 768)", "t": [["h.N.mlp.c_fc.weight", "(768, 3072)", "F32", 2359296], ["h.N.mlp.c_fc.bias", "(3072)", "F32", 3072], ["h.N.mlp.c_proj.weight", "(3072, 768)", "F32", 2359296], ["h.N.mlp.c_proj.bias", "(768)", "F32", 768]], "x": 12}, "add2": {"d": "The second residual add: the stream plus the MLP's output. This is the block's output.", "io": "(T, 768) + (T, 768) → (T, 768)", "t": []}, "fnorm": {"d": "One last LayerNorm on the stream after block 11. Your golden <code>hidden.12</code> is taken after it.", "io": "(T, 768) → (T, 768)", "t": [["ln_f.weight", "(768)", "F32", 768], ["ln_f.bias", "(768)", "F32", 768]]}, "head": {"d": "The LM head has no tensor of its own: GPT-2 <strong>ties</strong> it to the token embedding, so logits = x · wteᵀ. The file has no <code>lm_head.weight</code>.", "io": "(T, 768) · (768, 50257) → (T, 50257)", "t": []}}}, "llama": {"title": "Llama 3 8B", "total": "8,030,261,248 parameters, 291 tensors in 4 files, BF16 (≈ 16.1 GB)", "arrows": {"a0": "(T,)", "a1": "(T, 4096)", "a2": "(T, 4096)", "a3": "(T, 4096)", "a4": "(T, 4096)", "a5": "(T, 4096)", "a6": "(T, 4096)", "a7": "(T, 4096)", "a8": "(T, 4096)", "a10": "(T, 128256)"}, "rep": "× 32 layers  (model.layers.0 … 31)", "labels": {"ids": ["Token ids", "0 … 128,255"], "emb": ["Token embedding", "embed_tokens"], "pos": ["RoPE", "no weights, inside attention"], "n1": ["input_layernorm", "RMSNorm"], "attn": ["Attention", "32 q heads, 8 kv heads × 128"], "n2": ["post_attention_layernorm", "RMSNorm"], "mlp": ["MLP", "SwiGLU, 4,096 → 14,336 → 4,096"], "fnorm": ["norm", "RMSNorm"], "head": ["LM head", "its own lm_head"]}, "parts": {"ids": {"d": "The Llama 3 tokenizer has 128,256 entries, so ids run from 0 to 128,255. The beginning-of-text id is 128000.", "io": "text → (T,) integers", "t": []}, "emb": {"d": "Row number <i>id</i> of <code>embed_tokens</code> is the starting vector. Nothing is added for positions.", "io": "(T,) → (T, 4096)", "t": [["model.embed_tokens.weight", "(128256, 4096)", "BF16", 525336576]]}, "pos": {"d": "Llama has no position table. Positions enter by <strong>rotating</strong> the queries and keys inside every attention layer (RoPE, topic 14), with <code>rope_theta</code> = 500,000. Nothing is stored in the file; the angles are computed from the config.", "io": "applied to q and k: (32, T, 128) and (8, T, 128)", "t": []}, "n1": {"d": "RMSNorm: divide by the root mean square and multiply by a weight; no mean subtraction and no bias (topic 15).", "io": "(T, 4096) → (T, 4096)", "t": [["model.layers.N.input_layernorm.weight", "(4096)", "BF16", 4096]], "x": 32}, "attn": {"d": "Separate projections for queries, keys and values. There are 32 query heads but only 8 key/value heads (4,096 / 32 = 128 per head; 8 × 128 = 1,024), and each group of 4 query heads shares one key/value head. This is grouped-query attention, covered later. No biases. Weights are stored (out, in).", "io": "(T, 4096) → q (32, T, 128), k and v (8, T, 128) → (T, 4096)", "t": [["model.layers.N.self_attn.q_proj.weight", "(4096, 4096)", "BF16", 16777216], ["model.layers.N.self_attn.k_proj.weight", "(1024, 4096)", "BF16", 4194304], ["model.layers.N.self_attn.v_proj.weight", "(1024, 4096)", "BF16", 4194304], ["model.layers.N.self_attn.o_proj.weight", "(4096, 4096)", "BF16", 16777216]], "x": 32}, "add1": {"d": "The residual add, the same as in GPT-2.", "io": "(T, 4096) + (T, 4096) → (T, 4096)", "t": []}, "n2": {"d": "A second RMSNorm before the MLP.", "io": "(T, 4096) → (T, 4096)", "t": [["model.layers.N.post_attention_layernorm.weight", "(4096)", "BF16", 4096]], "x": 32}, "mlp": {"d": "SwiGLU (topic 16): down( silu(gate(x)) × up(x) ). Three matrices instead of two, no biases. Weights are stored (out, in).", "io": "(T, 4096) → 2 × (T, 14336) → (T, 4096)", "t": [["model.layers.N.mlp.gate_proj.weight", "(14336, 4096)", "BF16", 58720256], ["model.layers.N.mlp.up_proj.weight", "(14336, 4096)", "BF16", 58720256], ["model.layers.N.mlp.down_proj.weight", "(4096, 14336)", "BF16", 58720256]], "x": 32}, "add2": {"d": "The second residual add; the layer's output.", "io": "(T, 4096) + (T, 4096) → (T, 4096)", "t": []}, "fnorm": {"d": "A final RMSNorm after the last layer.", "io": "(T, 4096) → (T, 4096)", "t": [["model.norm.weight", "(4096)", "BF16", 4096]]}, "head": {"d": "Llama 3 8B has <code>tie_word_embeddings: false</code>, so the LM head is a separate matrix of the same shape as the embedding, stored (out, in).", "io": "(T, 4096) → (T, 128256)", "t": [["lm_head.weight", "(128256, 4096)", "BF16", 525336576]]}}}};
+  let model = 'gpt2', sel = 'attn';
+  const svg = document.getElementById('mm-map'), info = document.getElementById('mm-info'), sum = document.getElementById('mm-sum');
+  const btns = document.querySelectorAll('#mm-toggle .wbtn');
+  const fmt = n => n.toLocaleString('en-US');
+  function render() {
+    const D = M[model];
+    btns.forEach(b => b.classList.toggle('on', b.dataset.m === model));
+    for (const id in D.labels) {
+      const g = document.getElementById('mm-' + id);
+      g.querySelector('.mm-l1').textContent = D.labels[id][0];
+      g.querySelector('.mm-l2').textContent = D.labels[id][1];
+    }
+    for (const a in D.arrows) document.getElementById('mm-' + a).textContent = D.arrows[a];
+    document.getElementById('mm-rep').textContent = D.rep;
+    const llama = model === 'llama';
+    document.getElementById('mm-plus0').style.display = llama ? 'none' : '';
+    document.getElementById('mm-posarrow').style.display = llama ? 'none' : '';
+    document.getElementById('mm-roparrow').style.display = llama ? '' : 'none';
+    svg.querySelectorAll('.mm-n').forEach(g => g.classList.toggle('mm-sel', g.dataset.id === sel));
+    sum.textContent = D.title + ': ' + D.total;
+    const P = D.parts[sel];
+    const lab = D.labels[sel] ? D.labels[sel][0] : (sel === 'add1' ? 'Residual add after attention' : 'Residual add after the MLP');
+    let h = '<div class="mm-h">' + lab + '</div><p>' + P.d + '</p><p class="mm-io"><span>shapes</span> ' + P.io + '</p>';
+    if (P.t.length) {
+      let tot = 0;
+      h += '<ul class="mm-t">';
+      P.t.forEach(r => { tot += r[3]; h += '<li><code>' + r[0] + '</code><span>' + r[1] + ' \u00b7 ' + r[2] + ' \u00b7 ' + fmt(r[3]) + ' parameters</span></li>'; });
+      h += '</ul><p class="mm-io"><span>total</span> ' + fmt(tot) + (P.x ? ' per layer × ' + P.x + ' = <b>' + fmt(tot * P.x) + '</b>' : '') + '</p>';
+    } else h += '<p class="mm-io"><span>tensors</span> none</p>';
+    info.innerHTML = h;
+  }
+  btns.forEach(b => b.addEventListener('click', () => { model = b.dataset.m; render(); }));
+  svg.querySelectorAll('.mm-n').forEach(g => {
+    g.addEventListener('click', () => { sel = g.dataset.id; render(); });
+    g.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); sel = g.dataset.id; render(); } });
+  });
+  render();
+})();
+</script>
+<script>
+(function () {
+  const PRE = {"GPT-2 small": {"V": 50257, "d": 768, "N": 12, "ff": 3072, "H": 12, "KV": 12, "P": 1024, "learned_pos": true, "norm_bias": true, "lin_bias": true, "gated": false, "tied": true}, "GPT-2 medium": {"V": 50257, "d": 1024, "N": 24, "ff": 4096, "H": 16, "KV": 16, "P": 1024, "learned_pos": true, "norm_bias": true, "lin_bias": true, "gated": false, "tied": true}, "Llama 3.2 1B": {"V": 128256, "d": 2048, "N": 16, "ff": 8192, "H": 32, "KV": 8, "P": 131072, "learned_pos": false, "norm_bias": false, "lin_bias": false, "gated": true, "tied": true}, "Llama 3 8B": {"V": 128256, "d": 4096, "N": 32, "ff": 14336, "H": 32, "KV": 8, "P": 8192, "learned_pos": false, "norm_bias": false, "lin_bias": false, "gated": true, "tied": false}};
+  const nums = ['V', 'd', 'N', 'ff', 'H', 'KV', 'P'], flags = ['learned_pos', 'norm_bias', 'lin_bias', 'gated', 'tied'];
+  const out = document.getElementById('pc-out'), pre = document.getElementById('pc-presets');
+  const fmt = n => n.toLocaleString('en-US');
+  function get() {
+    const c = {};
+    nums.forEach(k => c[k] = Math.max(0, Math.floor(+document.getElementById('pc-' + k).value || 0)));
+    flags.forEach(k => c[k] = document.getElementById('pc-' + k).checked);
+    return c;
+  }
+  function count(c) {
+    const hd = c.H ? c.d / c.H : 0, kvd = c.KV * hd;
+    const emb = c.V * c.d, pos = c.learned_pos ? c.P * c.d : 0, head = c.tied ? 0 : c.V * c.d;
+    const attn = 2 * c.d * c.d + 2 * c.d * kvd + (c.lin_bias ? 2 * c.d + 2 * kvd : 0);
+    const mlp = (c.gated ? 3 : 2) * c.d * c.ff + (c.lin_bias ? (c.gated ? 2 * c.ff : c.ff) + c.d : 0);
+    const n1 = c.norm_bias ? 2 * c.d : c.d;
+    return {hd, kvd, emb, pos, head, attn, mlp, norms: c.N * 2 * n1 + n1, total: emb + pos + head + c.N * (attn + mlp + 2 * n1) + n1};
+  }
+  function draw() {
+    const c = get(), r = count(c);
+    const bad = c.H && c.d % c.H !== 0 ? '<p class="pc-warn">d is not divisible by the number of heads, so the head size is not a whole number.</p>' : '';
+    const row = (k, v, note) => '<tr><td>' + k + '</td><td class="mono">' + note + '</td><td class="num">' + fmt(v) + '</td><td class="num">' + (v > 0 && v / r.total < 0.001 ? '&lt;0.1' : (100 * v / r.total).toFixed(1)) + '%</td></tr>';
+    out.innerHTML = bad + '<table class="tbl"><tr><th>Part</th><th>Formula</th><th class="num">Parameters</th><th class="num">Share</th></tr>'
+      + row('Token embedding', r.emb, 'V × d')
+      + row('Position table', r.pos, c.learned_pos ? 'P × d' : 'none (RoPE)')
+      + row('Attention, all layers', c.N * r.attn, 'N × (2d² + 2·d·KV·hd' + (c.lin_bias ? ' + biases' : '') + ')')
+      + row('MLP, all layers', c.N * r.mlp, 'N × (' + (c.gated ? 3 : 2) + '·d·d_ff' + (c.lin_bias ? ' + biases' : '') + ')')
+      + row('Norms', r.norms, '(2N + 1) × ' + (c.norm_bias ? '2d' : 'd'))
+      + row('LM head', r.head, c.tied ? 'tied: 0' : 'V × d')
+      + '<tr class="total"><td>Total</td><td></td><td class="num">' + fmt(r.total) + '</td><td class="num"></td></tr></table>'
+      + '<p class="pc-mem">Head size ' + r.hd + ', key/value width ' + r.kvd + '. Weights take <b>' + (r.total * 4 / 1e9).toFixed(2) + ' GB</b> in FP32 and <b>' + (r.total * 2 / 1e9).toFixed(2) + ' GB</b> in BF16.</p>';
+  }
+  function load(name) {
+    const p = PRE[name];
+    nums.forEach(k => document.getElementById('pc-' + k).value = p[k]);
+    flags.forEach(k => document.getElementById('pc-' + k).checked = p[k]);
+    pre.querySelectorAll('.wbtn').forEach(b => b.classList.toggle('on', b.dataset.p === name));
+    draw();
+  }
+  Object.keys(PRE).forEach(name => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'wbtn'; b.dataset.p = name; b.textContent = name;
+    b.addEventListener('click', () => load(name));
+    pre.appendChild(b);
+  });
+  document.querySelectorAll('#pc-form input').forEach(i => i.addEventListener('input', () => { pre.querySelectorAll('.wbtn').forEach(b => b.classList.remove('on')); draw(); }));
+  load('GPT-2 small');
+})();
+</script>
+</body>
+</html>

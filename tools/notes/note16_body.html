@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Feed-forward block: GELU, SwiGLU · Inference Engineering</title>
+<script src="../assets/theme.js?v=10"></script>
+<link rel="stylesheet" href="../assets/site.css?v=4">
+<link rel="stylesheet" href="../assets/note.css?v=2">
+<style>
+  .note pre.code { font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; line-height: 1.55; background: var(--stone); border: 1px solid var(--stone-line); border-radius: 12px; padding: 16px 20px; margin: 18px 0; overflow-x: auto; }
+  .note pre.code code { background: none; border: none; padding: 0; font-size: inherit; }
+  .note pre.out { border-color: var(--mint-line); background: var(--mint); }
+  .wctl { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin: 12px 0 0; font-size: 14px; color: var(--soft); }
+  .wctl .grp { display: flex; gap: 6px; flex-wrap: wrap; }
+  .wctl button { font: 500 14px Inter, -apple-system, sans-serif; color: var(--ink); background: var(--cell); border: 1px solid var(--cell-line); border-radius: 8px; padding: 6px 12px; cursor: pointer; }
+  .wctl button:hover:not(:disabled) { border-color: var(--sky-strong); }
+  .wctl button.on { background: var(--sky-fill); border-color: var(--sky-strong); }
+  .wctl button:disabled { opacity: 0.4; cursor: default; }
+  .wctl .stepno { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 13px; color: var(--faint); }
+  .wctl input[type=range] { flex: 1; max-width: 520px; accent-color: var(--mint-strong); }
+  .wctl label { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
+  .wcap { font-size: 15px; color: var(--ink); background: var(--stone); border: 1px solid var(--stone-line); border-radius: 10px; padding: 12px 16px; margin-top: 12px; min-height: 52px; }
+  .l-butter { stroke: var(--butter-strong); }
+  .d-sky { fill: var(--sky-strong); } .d-mint { fill: var(--mint-strong); } .d-peach { fill: var(--peach-strong); } .d-butter { fill: var(--butter-strong); }
+  .ft-row { transition: opacity 0.45s ease; }
+  @media (prefers-reduced-motion: reduce) { .ft-row { transition: none; } }
+  .ac-tbl { width: 100%; border-collapse: collapse; font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 14px; margin-top: 12px; }
+  .ac-tbl td, .ac-tbl th { padding: 6px 10px; border-bottom: 1px solid var(--line); text-align: right; }
+  .ac-tbl th { font: 600 12px Inter, -apple-system, sans-serif; color: var(--faint); text-transform: uppercase; letter-spacing: 0.05em; }
+  .ac-tbl td:first-child, .ac-tbl th:first-child { text-align: left; }
+  #ac-svg { touch-action: none; cursor: crosshair; }
+</style>
+</head>
+<body>
+<div class="page note">
+  <div class="top">
+    <span class="crumbs"><a href="../index.html">Learning Log</a><span>/</span><a href="../inference.html">Inference Engineering</a></span>
+    <button class="theme" type="button" id="theme" aria-label="Switch between light and dark mode" title="Light / dark"></button>
+  </div>
+
+  <p class="kicker">Topic 16 · The Transformer</p>
+  <h1>Feed-forward block: GELU, SwiGLU</h1>
+  <p class="lede">After attention lets tokens share information, the feed-forward block works on each token alone: it widens the vector, bends it with an activation, and narrows it back. It is the simplest part of a layer, and also the biggest, because it holds most of the weights and does most of the work per token.</p>
+  <p class="meta"><span><b>20 min</b></span><span>Go deeper: <a href="https://arxiv.org/abs/1606.08415" target="_blank" rel="noopener">Hendrycks &amp; Gimpel 2016, Gaussian Error Linear Units (GELUs)</a></span><span><a href="https://arxiv.org/abs/2002.05202" target="_blank" rel="noopener">Shazeer 2020, GLU Variants Improve Transformer</a></span><span><a href="https://arxiv.org/abs/2012.14913" target="_blank" rel="noopener">Geva et al. 2021, Transformer Feed-Forward Layers Are Key-Value Memories</a></span></p>
+  <p class="meta"><span>Builds on: activations, SwiGLU and fusion (<a href="03-neural-network-forward-pass.html">topic 3</a>), FLOPs and weight reads (<a href="01-vectors-matrices-matmul.html">topic 1</a>), the norm that feeds this block (<a href="15-layernorm-rmsnorm.html">topic 15</a>).</span></p>
+
+  <div class="blk sky">
+    <span class="tag">In short</span>
+    <ul>
+      <li>The feed-forward block (FFN, or MLP) runs on <strong>each token separately</strong>, with the same weights for every token. Attention mixes tokens; the FFN does not.</li>
+      <li><strong>GPT-2:</strong> <code>c_fc</code> widens 768 → 3,072, <code>gelu_new</code> (the tanh form of GELU) bends each number, and <code>c_proj</code> narrows 3,072 → 768.</li>
+      <li><strong>Llama:</strong> SwiGLU uses three matrices. <code>gate_proj</code> and <code>up_proj</code> both widen 4,096 → 14,336, SiLU of the gate multiplies the up branch number by number, and <code>down_proj</code> narrows back.</li>
+      <li>The FFN holds <strong>two thirds of each GPT-2 layer's weights and 81% of each Llama 3 8B layer's</strong>. That makes it about 70% of Llama 3 8B's whole model, and about 75% of the weight bytes read in every decode step.</li>
+      <li>Two silent bugs to know: using exact GELU where the model wants <code>gelu_new</code>, and swapping the gate and up weights.</li>
+    </ul>
+  </div>
+
+  <h2><span class="no">01</span>What the feed-forward block is for</h2>
+  <p>A Transformer block has two halves (<a href="15-layernorm-rmsnorm.html">topic 15</a> showed where they sit). In the first half, <strong>attention</strong>, every token looks at earlier tokens and pulls in information from them. In the second half, the <strong>feed-forward block</strong>, every token is processed <em>on its own</em>. Think of a meeting followed by desk work: in the meeting everyone hears from everyone else, then each person goes back to their desk and works through what they heard. The analogy breaks in one way: every token uses exactly the same "desk", the same weights.</p>
+  <p>Because each token is handled alone, the FFN is a plain function applied to each row of a <code>(T, d)</code> matrix. It is sometimes called <strong>position-wise</strong> for this reason. Nothing in it depends on where the token is in the sequence or on what the other tokens are.</p>
+  <p>What does it compute? The first matmul widens the vector: each of the 3,072 output numbers is the dot product of the token's vector with one column of the weight matrix. You can think of each column as a <strong>detector</strong> for a pattern: the closer the token's vector points in that column's direction, the bigger the number. The activation then decides how strongly each detector "fires", and the second matmul adds up one learned "message" per detector, weighted by how strongly it fired. Geva et al. (2021) describe the two matrices as keys (the patterns) and values (the messages).</p>
+  <figure class="fig">
+    {{FIG_DETECT}}
+    <figcaption><b>Three of the 16 hidden units of a toy MLP (4 → 16 → 4), with real numbers.</b> Each unit takes the dot product of the input with its column of <code>W_fc</code> and adds its bias, then GELU decides how much of it passes, and the result scales the unit's row of <code>W_proj</code>. Unit 15 fires strongly, so its message dominates. Unit 7 is negative, so GELU almost silences it. The output is the sum of all 16 messages plus a bias. The input is the LayerNorm output from topic 15, and the weights are seeded random numbers.</figcaption>
+  </figure>
+
+  <h2><span class="no">02</span>Follow one token through the block</h2>
+  <p>Here is the same toy block, one step at a time. It has d = 4 and a hidden width of 16, which is the same 4× ratio as GPT-2 small (768 → 3,072). Switch to Llama to see SwiGLU with a hidden width of 14, the same 3.5× ratio as Llama 3 8B (4,096 → 14,336).</p>
+  <figure class="fig">
+    <p class="fig-hint">Pick a model, then press Next (or Play). Hover a cell to see its exact value.</p>
+    <div class="wctl" style="margin:0 0 10px"><div class="grp"><button type="button" id="ft-gpt" class="on">GPT-2 MLP</button><button type="button" id="ft-llama">Llama SwiGLU</button></div></div>
+    {{FIG_FOLLOW}}
+    <div class="wctl"><div class="grp"><button type="button" id="ft-prev">← Prev</button><button type="button" id="ft-next">Next →</button><button type="button" id="ft-play">Play</button><button type="button" id="ft-reset">Reset</button></div><span class="stepno" id="ft-no"></span></div>
+    <div class="wcap" id="ft-cap"></div>
+    <figcaption><b>Widen, bend, narrow.</b> Blue cells are positive and orange cells are negative; a stronger colour means a bigger number. The vector leaves the block with the same width it came in with, so the result can be added back to the token's running vector (<a href="17-residual-stream-transformer-block.html">topic 17</a>). All numbers come from a NumPy run with seed 0.</figcaption>
+  </figure>
+
+  <h2><span class="no">03</span>GPT-2's MLP, exactly</h2>
+  <div class="formula"><span>MLP(x) = gelu_new(x · W_fc + b_fc) · W_proj + b_proj</span><span class="say">x: (T, 768) → (T, 3072) → (T, 3072) → (T, 768)</span></div>
+  <ul>
+    <li><strong>x</strong> is the output of <code>ln_2</code>, the block's second LayerNorm, one row of 768 numbers per token.</li>
+    <li><strong>W_fc</strong> (shape <code>(768, 3072)</code>) and <strong>b_fc</strong> (<code>(3072,)</code>) make the widening matmul, called <code>c_fc</code> ("fully connected"). 3,072 is 4 × 768; GPT-2's config doesn't set <code>n_inner</code>, so Hugging Face uses 4 × <code>n_embd</code>.</li>
+    <li><strong>gelu_new</strong> is applied to each of the 3,072 numbers separately (section 04).</li>
+    <li><strong>W_proj</strong> (<code>(3072, 768)</code>) and <strong>b_proj</strong> (<code>(768,)</code>) make the narrowing matmul, called <code>c_proj</code> ("projection").</li>
+  </ul>
+  <figure class="fig">
+    {{FIG_TWO}}
+    <figcaption><b>The two FFNs you will implement, with shapes on every arrow.</b> GPT-2 has two matmuls with biases; Llama has three without biases. Note how the files store the weights: GPT-2 as (in, out), so you compute <code>x @ W</code>; Llama as (out, in), so you compute <code>x @ Wᵀ</code>.</figcaption>
+  </figure>
+
+  <div class="blk sage">
+    <span class="tag">In your engine</span>
+    <ul>
+      <li><strong>Tensors.</strong> Each block's MLP is four FP32 tensors in <code>model.safetensors</code>: <code>h.{i}.mlp.c_fc.weight</code> <code>(768, 3072)</code>, <code>h.{i}.mlp.c_fc.bias</code> <code>(3072,)</code>, <code>h.{i}.mlp.c_proj.weight</code> <code>(3072, 768)</code> and <code>h.{i}.mlp.c_proj.bias</code> <code>(768,)</code>.</li>
+      <li><strong>No transpose.</strong> GPT-2 uses Hugging Face's <code>Conv1D</code> layer, which despite its name is a plain linear layer with the weight stored as (in, out). Its forward pass is <code>addmm(bias, x, weight)</code>, which is x @ W + b. A wrong orientation is easy to catch here because the shapes are not square, so the matmul refuses to run.</li>
+      <li><strong>The activation is <code>gelu_new</code></strong>, from <code>"activation_function": "gelu_new"</code> in <code>config.json</code>. Use the tanh formula, not erf.</li>
+      <li><strong>What the golden file checks.</strong> There is no separate MLP checkpoint in it. <code>hidden.i</code> is the stream after the first i blocks, each with its attention, MLP and both residual adds (so <code>hidden.1</code> is the output of <code>h.0</code>, the first block; only <code>hidden.12</code> also has <code>ln_f</code> applied), so if <code>hidden.1</code> is off while your attention half looks right, suspect the MLP, starting with the activation.</li>
+    </ul>
+  </div>
+
+  <h2><span class="no">04</span>The activation: ReLU, GELU and SiLU</h2>
+  <p>Without the activation, the two matmuls would collapse into one, and the block would be pointless (<a href="03-neural-network-forward-pass.html">topic 3</a> showed why). The activation is the step that bends the numbers. Topic 3 listed the formulas; here you can compare them side by side.</p>
+  <figure class="fig">
+    <p class="fig-hint">Drag the slider or move your pointer over the chart. Tick boxes to show or hide curves. The table shows every function at the chosen x.</p>
+    {{FIG_ACT}}
+    <div class="wctl"><span>x</span><input type="range" id="ac-x" min="-4" max="4" step="0.05" value="-1" aria-label="x value"><span class="stepno" id="ac-xv"></span>
+      <label><input type="checkbox" data-curve="relu" checked> ReLU</label><label><input type="checkbox" data-curve="gelu" checked> GELU exact</label><label><input type="checkbox" data-curve="tanh" checked> GELU tanh</label><label><input type="checkbox" data-curve="silu" checked> SiLU</label></div>
+    <table class="ac-tbl" id="ac-tbl"></table>
+    <figcaption><b>Four activations, computed from their formulas at 161 points.</b> ReLU cuts every negative number to 0. GELU and SiLU are smooth and let a little negative signal through: GELU dips to −0.170 (at x ≈ −0.75) and SiLU to −0.278 (at x ≈ −1.28). The right panel zooms in on the gap between GELU's two forms, in thousandths: it never exceeds 0.47 thousandths.</figcaption>
+  </figure>
+  <ul>
+    <li><strong>ReLU</strong> is <code>max(x, 0)</code>. It is cheap, but its sharp corner at 0 and its flat zero for all negative inputs make training harder, so current LLMs rarely use it.</li>
+    <li><strong>GELU</strong> is <code>x · Φ(x)</code>. Φ(x) is the probability that a random number from a standard bell curve is less than x: about 0 for very negative x, 0.5 at x = 0 and about 1 for large x. So GELU keeps large positive numbers almost unchanged, nearly zeroes large negative ones, and blends smoothly in between.</li>
+    <li><strong>GELU's tanh form</strong>, called <code>gelu_new</code> in Hugging Face, replaces Φ with a curve built from tanh: <code>0.5 · x · (1 + tanh(√(2/π) · (x + 0.044715 · x³)))</code>. It is an approximation given in the GELU paper itself. GPT-2 was trained with this form, so for GPT-2 it is the correct function, not an approximation of one.</li>
+    <li><strong>SiLU</strong> (also called Swish) is <code>x · sigmoid(x)</code>, where sigmoid(x) = 1 / (1 + e<sup>−x</sup>). It looks like GELU but dips deeper. Llama uses it inside SwiGLU.</li>
+  </ul>
+  <p>Here is the gap between GELU's two forms, computed in NumPy (real output below):</p>
+<pre class="code"><code>import numpy as np
+from math import erf, sqrt, pi
+x = np.array([-3., -1., 0.5, 1., 2.7])
+gelu_exact = 0.5 * x * (1 + np.vectorize(erf)(x / sqrt(2)))
+gelu_tanh  = 0.5 * x * (1 + np.tanh(sqrt(2 / pi) * (x + 0.044715 * x**3)))
+silu       = x / (1 + np.exp(-x))
+np.set_printoptions(precision=6, suppress=True)
+print(gelu_exact)
+print(gelu_tanh)
+print(gelu_tanh - gelu_exact)
+print(silu)</code></pre>
+<pre class="code out"><code>{{ACT_OUT}}</code></pre>
+  <p>The biggest gap anywhere is 0.00047, at x ≈ 2.70. That looks harmless, but relative to the value it can be large: at x = −3 the two forms give −0.00405 and −0.00364, which is an 11% difference. Section 08 shows what that does to a whole block.</p>
+
+  <h2><span class="no">05</span>SwiGLU: the Llama FFN</h2>
+  <p>Topic 3 introduced SwiGLU's formula. Here is the intuition. A plain MLP has one path: widen, activate, narrow. SwiGLU has <strong>two parallel widening paths</strong>:</p>
+  <ul>
+    <li>The <strong>up</strong> path, <code>x · W_up</code>, carries the content: 14,336 numbers that will be passed on.</li>
+    <li>The <strong>gate</strong> path, <code>x · W_gate</code>, goes through SiLU and becomes 14,336 "volume knobs", one for each content number.</li>
+    <li>The two are multiplied <strong>number by number</strong>. Where the gate is near 0, that content number is silenced; where the gate is large, it is passed on, scaled up.</li>
+    <li>Then <strong>down</strong>, <code>· W_down</code>, narrows the result back to 4,096 numbers.</li>
+  </ul>
+  <div class="formula"><span>FFN(x) = (SiLU(x · W_gateᵀ) ⊙ (x · W_upᵀ)) · W_downᵀ</span><span class="say">x: (T, 4096) → two × (T, 14336) → (T, 14336) → (T, 4096)</span></div>
+  <p>The "GLU" in the name stands for <strong>gated linear unit</strong>: one linear branch gates the other. "Swi" says that the gate uses Swish, which is SiLU. Shazeer (2020) tested several gate functions and found that the gated versions improved quality over a plain FFN of the same size. He wrote that he offers "no explanation" for why, so treat it as an empirical result.</p>
+  <table class="tbl">
+    <tr><th>Llama 3 8B tensor (layer 0)</th><th>Stored shape</th><th>Meaning</th></tr>
+    <tr><td class="mono">model.layers.0.mlp.gate_proj.weight</td><td class="mono">(14336, 4096)</td><td>gate: 4,096 → 14,336, stored (out, in)</td></tr>
+    <tr><td class="mono">model.layers.0.mlp.up_proj.weight</td><td class="mono">(14336, 4096)</td><td>up: 4,096 → 14,336</td></tr>
+    <tr><td class="mono">model.layers.0.mlp.down_proj.weight</td><td class="mono">(4096, 14336)</td><td>down: 14,336 → 4,096</td></tr>
+  </table>
+  <p>All three are BF16 with no bias, and the config says <code>"hidden_act": "silu"</code> and <code>"intermediate_size": 14336</code>. Hugging Face's <code>LlamaMLP.forward</code> is one line: <code>down_proj(act_fn(gate_proj(x)) * up_proj(x))</code>. The gate and up shapes are identical, so nothing stops you from swapping them by mistake (section 08).</p>
+
+  <h2><span class="no">06</span>Where the parameters live</h2>
+  <figure class="fig">
+    {{FIG_SHARE}}
+    <figcaption><b>The FFN is the biggest part of every layer, and of the model.</b> Counts come from the tensor shapes. GPT-2's input embedding doubles as its LM head (the weights are tied), so it is counted once. Llama 3 8B's attention is smaller than you might expect because its keys and values use only 8 heads (grouped-query attention, covered later), which makes the FFN's share even bigger.</figcaption>
+  </figure>
+  <table class="tbl">
+    <tr><th>Per layer</th><th class="num">FFN</th><th class="num">Attention</th><th class="num">Norms</th><th class="num">FFN share</th></tr>
+    <tr><td>GPT-2 small</td><td class="num">4,722,432</td><td class="num">2,362,368</td><td class="num">3,072</td><td class="num">66.6%</td></tr>
+    <tr><td>Llama 3 8B</td><td class="num">176,160,768</td><td class="num">41,943,040</td><td class="num">8,192</td><td class="num">80.8%</td></tr>
+  </table>
+  <ul>
+    <li><strong>GPT-2's FFN</strong> is 768 × 3,072 + 3,072 × 768 weights plus 3,072 + 768 biases. Attention's <code>c_attn</code> (768 × 2,304) and <code>c_proj</code> (768 × 768) come to half of that, so the FFN is two thirds of the layer.</li>
+    <li><strong>Llama's FFN</strong> is 3 × 4,096 × 14,336 = 176 M weights per layer. Over 32 layers that is 5.64 B of the model's 8.03 B parameters, which is 70.2%.</li>
+  </ul>
+
+  <h2><span class="no">07</span>The biggest work per token</h2>
+  <p>A matmul costs 2 FLOPs per weight per token (<a href="01-vectors-matrices-matmul.html">topic 1</a>): one multiply and one add. So the FFN's share of the FLOPs follows its share of the weights.</p>
+  <div class="stats">
+    <div class="stat sky"><div class="v">9.4 M</div><div class="k">FLOPs per token for one GPT-2 MLP (2 × 4.72 M weights). Over 12 layers: 113 M, which is 46% of the FLOPs of all of GPT-2's weight matmuls per token, LM head included.</div></div>
+    <div class="stat mint"><div class="v">352 M</div><div class="k">FLOPs per token for one Llama 3 8B FFN. Over 32 layers: 11.3 G, which is 75% of the 15.0 GFLOPs of weight matmuls per token.</div></div>
+    <div class="stat peach"><div class="v">11.3 GB</div><div class="k">of FFN weights (BF16) read in every Llama 3 8B decode step, out of 15.0 GB in total. At 3.35 TB/s that alone takes at least 3.4 ms.</div></div>
+    <div class="stat butter"><div class="v">56 KiB</div><div class="k">temporary per token for Llama's gate and up outputs (2 × 14,336 × 2 bytes). GPT-2's 3,072-wide hidden is 12 KiB per token in FP32.</div></div>
+  </div>
+  <ul>
+    <li><strong>In decode, the FFN is the bottleneck.</strong> Decode is memory-bound: every step reads every weight once, whatever the batch size, until the batch is large (topic 1). Three quarters of those bytes are FFN weights, so the FFN sets most of the time per decode step.</li>
+    <li><strong>That is why FFN optimizations come first.</strong> Quantizing FFN weights to 8 or 4 bits shrinks the biggest read. Merging gate and up into one <code>(4096, 28672)</code> matmul (vLLM's <code>gate_up_proj</code>) and fusing SiLU with the multiply (<code>silu_and_mul</code>) were covered in <a href="03-neural-network-forward-pass.html">topic 3</a>.</li>
+    <li><strong>Mixture of Experts</strong> attacks the FFN directly: it keeps many FFNs per layer but runs only a few for each token (<a href="19-mixture-of-experts.html">topic 19</a>).</li>
+  </ul>
+  <div class="blk mint">
+    <span class="tag">Engineer's view</span>
+    <p>When someone asks where a decode step's time goes, the first answer for a dense model is "reading the FFN weights". Estimate it in your head as FFN parameters × bytes per parameter ÷ memory bandwidth; for Llama 3 8B in BF16 on an H100 that is about 3.4 ms of a 4.5 ms floor.</p>
+  </div>
+
+  <h2><span class="no">08</span>Classic bugs, measured</h2>
+  <p>Both bugs below raise no error and produce no NaN. The block simply returns slightly or very different numbers. The examples use the toy blocks from section 02, so you can see the size of the damage.</p>
+<pre class="code"><code>{{BUG_CODE}}</code></pre>
+<pre class="code out"><code>{{BUG_OUT}}</code></pre>
+  <ul>
+    <li><strong>Exact GELU instead of <code>gelu_new</code></strong> changed the output by about 0.0001 in one block. In a real model that error is added to the stream and passes through 11 more blocks, so your hidden states and logits drift away from the reference instead of matching to the usual tolerance. Map the config's name exactly: <code>"gelu_new"</code> and <code>"gelu_pytorch_tanh"</code> mean the tanh form, and <code>"gelu"</code> means the erf form.</li>
+    <li><strong>Swapping gate and up</strong> changed the output by up to 0.29, on outputs of size 0.3 to 0.4. The output is completely wrong, but its shape is correct, so nothing complains. This happens when the two names are mixed up in the loader, or when a merged <code>gate_up</code> weight is split in the wrong order. vLLM's merged weight puts gate first, then up.</li>
+    <li><strong>Other mistakes to check:</strong> forgetting GPT-2's two MLP biases, transposing Llama's weights the wrong way (x · W instead of x · Wᵀ), and computing the activation in BF16 when the reference computes it in FP32.</li>
+  </ul>
+  <div class="blk sage">
+    <span class="tag">In your engine</span>
+    <p>Test your MLP on its own before testing a whole block. Take a random 768-number input, run it through your <code>c_fc</code>, <code>gelu_new</code> and <code>c_proj</code>, and compare with a few lines of NumPy using the same tensors from the safetensors file. They should agree very closely, with differences around 1e-6 to 1e-5 from FP32 rounding. If they differ by a small but consistent amount, check the activation first; if they differ completely, check the weight orientation and the biases.</p>
+  </div>
+
+  <h2><span class="no">09</span>Engineer's checklist</h2>
+  <div class="pair">
+    <div class="blk mint">
+      <span class="tag">Do this</span>
+      <ul>
+        <li>Read the hidden width (<code>n_inner</code> or 4 × <code>n_embd</code>, or <code>intermediate_size</code>) and the activation name from the config.</li>
+        <li>Map the activation name to exactly one formula: <code>gelu_new</code> is tanh, <code>gelu</code> is erf, and <code>silu</code> is x · sigmoid(x).</li>
+        <li>Know each checkpoint's weight layout: GPT-2 is (in, out), Llama is (out, in).</li>
+        <li>Apply SiLU to the gate only, then multiply by up, then apply down.</li>
+        <li>Merge gate and up into one matmul and fuse SiLU with the multiply once your engine is correct.</li>
+        <li>Count FFN bytes first when you estimate decode time; they are most of the weights.</li>
+      </ul>
+    </div>
+    <div class="blk peach">
+      <span class="tag">Common mistakes</span>
+      <ul>
+        <li>Using exact GELU for <code>gelu_new</code>: a small error that grows through the layers.</li>
+        <li>Swapping <code>gate_proj</code> and <code>up_proj</code>, or splitting a merged <code>gate_up</code> in the wrong order.</li>
+        <li>Dropping GPT-2's <code>c_fc</code> or <code>c_proj</code> bias.</li>
+        <li>Assuming the hidden width is always 4 × d; Llama 3 8B uses 3.5 × d.</li>
+        <li>Treating attention as the main cost of a short-context decode step; for dense models it is the FFN's weight reads.</li>
+      </ul>
+    </div>
+  </div>
+  <div class="blk sky">
+    <span class="tag">Say it in an interview</span>
+    <ul>
+      <li>"The FFN is applied to each token independently: widen, activate, narrow. In GPT-2 that's 768 to 3,072 with gelu_new, then back to 768."</li>
+      <li>"Llama uses SwiGLU: down(SiLU(gate(x)) ⊙ up(x)), three matrices and no biases. Its hidden size is 14,336, 3.5 times the model width."</li>
+      <li>"The FFN is about 70% of Llama 3 8B's parameters, so in memory-bound decode it's most of the bytes read per step. That's why FFN quantization, fused gate-up kernels and MoE pay off first."</li>
+    </ul>
+  </div>
+
+  <div class="next">
+    <a href="15-layernorm-rmsnorm.html">← Previous<b>15 · LayerNorm and RMSNorm</b></a>
+    <a href="17-residual-stream-transformer-block.html" style="text-align:right">Next<b>17 · Residual stream and the Transformer block</b></a>
+  </div>
+</div>
+<script src="../assets/site.js?v=1"></script>
+<script>{{JS}}</script>
+</body>
+</html>

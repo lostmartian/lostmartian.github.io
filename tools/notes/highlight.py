@@ -48,10 +48,10 @@ def _colour(text):
 
 
 def _block(inner):
-    parts = re.split(r"(<[^>]+>)", inner)
+    parts = re.split(r"(</?[A-Za-z][^>]*>)", inner)  # only real tags; a stray "<-" stays text
     depth, out = 0, []
     for p in parts:
-        if p.startswith("<"):
+        if re.match(r"</?[A-Za-z]", p):
             if re.match(r"<span\b", p):
                 depth += 1
             elif p.startswith("</span"):
