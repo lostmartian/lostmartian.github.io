@@ -32,6 +32,11 @@ NOTES = {
     "sliding": "inference/20-sliding-window-hybrid-attention.html",
 }
 
+# Written notes that stay locked until the capstone engine needs them.
+# A locked topic looks unwritten on the map, and links to it inside other notes are disabled
+# (assets/progress.js). To unlock one, remove its id here and run this script again.
+LOCKED = {"rope", "moe-arch", "sliding"}
+
 PARTS = [
   ("Foundations", "Just enough maths and ML to read model code.", [
     ("linalg", "Vectors, matrices and matrix multiplication", "Dot products, the shape rule, FLOPs of a matmul", []),
@@ -210,16 +215,22 @@ def check_order():
 def build():
     names = check_order()
     data = []
+    order = []
     n = 0
     for title, blurb, topics in PARTS:
         items = []
         for tid, name, hint, needs in topics:
             n += 1
-            items.append({"n": n, "id": tid, "name": name, "hint": hint, "url": NOTES.get(tid, "")})
+            url = NOTES.get(tid, "")
+            if url:
+                order.append({"file": url.split("/")[-1], "locked": tid in LOCKED, "label": f"{n} · {name}"})
+            items.append({"n": n, "id": tid, "name": name, "hint": hint, "url": "" if tid in LOCKED else url})
         data.append({"title": title, "blurb": blurb, "items": items})
     tmpl = open("tools/inference_map_template.html").read()
     page = tmpl.replace("__DATA__", json.dumps(data, ensure_ascii=False)).replace("__COUNT__", str(n))
     open("inference.html", "w").write(page)
+    tmpl_js = open("tools/progress_template.js").read()
+    open("assets/progress.js", "w").write(tmpl_js.replace("__ORDER__", json.dumps(order)))
     import re
     home = open("index.html").read()
     home = re.sub(r'<span class="meta">[^<]*</span>', f'<span class="meta">{n} topics · in progress</span>', home, count=1)
